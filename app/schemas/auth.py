@@ -101,14 +101,14 @@ class ResetPasswordRequest(BaseModel):
     """Reset password with verification code schema."""
 
     email: EmailStr
-    code: str = Field(..., min_length=8, max_length=8, pattern=r"^\d{8}$")
+    code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
     new_password: PasswordStr
 
 
 class VerifyEmailRequest(BaseModel):
     """Verify email with verification code schema."""
 
-    code: str = Field(..., min_length=8, max_length=8, pattern=r"^\d{8}$")
+    code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
 class DeleteAccountRequest(BaseModel):

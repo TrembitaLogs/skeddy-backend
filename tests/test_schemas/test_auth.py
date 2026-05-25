@@ -12,6 +12,7 @@ from app.schemas.auth import (
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
+    VerifyEmailRequest,
 )
 from app.schemas.profile import UpdateProfileRequest
 
@@ -244,20 +245,47 @@ class TestResetPasswordRequest:
 
     def test_valid_new_password_with_uppercase(self):
         schema = ResetPasswordRequest(
-            email="user@example.com", code="12345678", new_password="newPasswd"
+            email="user@example.com", code="123456", new_password="newPasswd"
         )
         assert schema.new_password == "newPasswd"
 
     def test_new_password_without_uppercase_raises_validation_error(self):
         with pytest.raises(ValidationError) as exc_info:
             ResetPasswordRequest(
-                email="user@example.com", code="12345678", new_password="alllowercase1"
+                email="user@example.com", code="123456", new_password="alllowercase1"
             )
         assert "PASSWORD_REQUIRES_UPPERCASE" in str(exc_info.value)
 
     def test_short_new_password_raises_validation_error(self):
         with pytest.raises(ValidationError):
-            ResetPasswordRequest(email="user@example.com", code="12345678", new_password="Short")
+            ResetPasswordRequest(email="user@example.com", code="123456", new_password="Short")
+
+
+_BAD_CODES = ["12345", "1234567", "12345678", "abcdef", "12 456", ""]
+
+
+class TestVerificationCodeValidation:
+    """The verification code must be exactly 6 numeric digits."""
+
+    def test_reset_password_accepts_six_digit_code(self):
+        schema = ResetPasswordRequest(
+            email="user@example.com", code="123456", new_password="newPasswd"
+        )
+        assert schema.code == "123456"
+
+    def test_verify_email_accepts_six_digit_code(self):
+        schema = VerifyEmailRequest(code="123456")
+        assert schema.code == "123456"
+
+    @pytest.mark.parametrize("bad_code", _BAD_CODES)
+    def test_reset_password_rejects_non_six_digit_code(self, bad_code):
+        with pytest.raises(ValidationError):
+            ResetPasswordRequest(email="user@example.com", code=bad_code, new_password="newPasswd")
+
+    @pytest.mark.parametrize("bad_code", _BAD_CODES)
+    def test_verify_email_rejects_non_six_digit_code(self, bad_code):
+        with pytest.raises(ValidationError):
+            VerifyEmailRequest(code=bad_code)
 
 
 class TestOkResponse:
