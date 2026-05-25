@@ -25,7 +25,7 @@ ME_URL = "/api/v1/auth/me"
 
 _TEST_PASSWORD = "securePass1"
 _NEW_PASSWORD = "newSecurePass2"
-_RESET_CODE = "84729123"
+_RESET_CODE = "847291"
 
 
 async def _register_user(app_client, email):

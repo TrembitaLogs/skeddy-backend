@@ -102,9 +102,9 @@ async def test_register_sends_verification_email_with_code(mock_send, app_client
     assert call_args[0][0] == "email-check@example.com"
 
     code = call_args[0][1]
-    assert len(code) == 8
+    assert len(code) == 6
     assert code.isdigit()
-    assert 10000000 <= int(code) <= 99999999
+    assert 100000 <= int(code) <= 999999
 
 
 # --- Test Strategy: 4. GET /auth/me → email_verified: false ---
