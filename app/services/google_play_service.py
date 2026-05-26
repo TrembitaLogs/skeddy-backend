@@ -1,15 +1,14 @@
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from app.config import settings
+from app.utils.service_account import load_service_account_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -17,29 +16,13 @@ SCOPES = ["https://www.googleapis.com/auth/androidpublisher"]
 
 
 def _load_google_play_credentials(path: str | None, json_blob: str | None) -> dict[str, Any]:
-    """Load Google Play service account credentials from file or inline JSON.
-
-    File path takes precedence — preferred for production (chmod 600 + Docker secrets).
-    """
-    if path:
-        cred_path = Path(path)
-        if not cred_path.exists():
-            raise FileNotFoundError(f"Google Play credentials file not found: {path}")
-        try:
-            return cast(dict[str, Any], json.loads(cred_path.read_text()))
-        except json.JSONDecodeError as e:
-            raise ValueError(
-                f"Google Play credentials file {path} contains invalid JSON: {e}"
-            ) from e
-
-    if json_blob:
-        try:
-            return cast(dict[str, Any], json.loads(json_blob))
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Google Play credentials JSON is invalid: {e}") from e
-
-    raise ValueError(
-        "Neither GOOGLE_PLAY_CREDENTIALS_PATH nor GOOGLE_PLAY_CREDENTIALS_JSON is set"
+    """Load Google Play service account credentials. See load_service_account_credentials."""
+    return load_service_account_credentials(
+        label="Google Play",
+        path=path,
+        json_blob=json_blob,
+        env_path_var="GOOGLE_PLAY_CREDENTIALS_PATH",
+        env_json_var="GOOGLE_PLAY_CREDENTIALS_JSON",
     )
 
 

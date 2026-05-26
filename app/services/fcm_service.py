@@ -1,8 +1,6 @@
 import asyncio
-import json
 import logging
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 import firebase_admin
@@ -23,33 +21,20 @@ from app.schemas.fcm import (
     create_search_update_required_payload,
 )
 from app.services.config_service import get_push_templates
+from app.utils.service_account import load_service_account_credentials
 
 logger = logging.getLogger(__name__)
 
 
 def _load_firebase_credentials(path: str | None, json_blob: str | None) -> dict[str, Any]:
-    """Load Firebase service account credentials from file or inline JSON.
-
-    File path takes precedence — preferred for production (chmod 600 + Docker secrets).
-    Inline JSON kept for backward compatibility with existing dev environments.
-    """
-    if path:
-        cred_path = Path(path)
-        if not cred_path.exists():
-            raise FileNotFoundError(f"Firebase credentials file not found: {path}")
-        try:
-            return cast(dict[str, Any], json.loads(cred_path.read_text()))
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Firebase credentials file {path} contains invalid JSON: {e}") from e
-
-    if json_blob:
-        try:
-            result = cast(dict[str, Any], json.loads(json_blob))
-            return result
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Firebase credentials JSON is invalid: {e}") from e
-
-    raise ValueError("Neither FIREBASE_CREDENTIALS_PATH nor FIREBASE_CREDENTIALS_JSON is set")
+    """Load Firebase service account credentials. See load_service_account_credentials."""
+    return load_service_account_credentials(
+        label="Firebase",
+        path=path,
+        json_blob=json_blob,
+        env_path_var="FIREBASE_CREDENTIALS_PATH",
+        env_json_var="FIREBASE_CREDENTIALS_JSON",
+    )
 
 
 def initialize_firebase() -> None:
