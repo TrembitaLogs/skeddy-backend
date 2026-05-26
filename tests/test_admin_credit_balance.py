@@ -28,7 +28,7 @@ async def admin_balance_env(admin_client, db_session, fake_redis, monkeypatch):
         yield db_session
 
     monkeypatch.setattr(cb_mod, "AsyncSessionLocal", test_session_factory)
-    monkeypatch.setattr(cb_mod, "redis_client", fake_redis)
+    monkeypatch.setattr("app.redis.redis_client", fake_redis)
 
     return admin_client.client
 

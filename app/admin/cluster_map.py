@@ -8,22 +8,22 @@ from sqladmin import BaseView, expose
 from sqlalchemy import func, select
 from starlette.responses import JSONResponse
 
+import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.app_config import AppConfig
 from app.models.credit_balance import CreditBalance
 from app.models.paired_device import PairedDevice
 from app.models.ride import Ride
 from app.models.user import User
-from app.redis import redis_client
 
 logger = logging.getLogger(__name__)
 
 
 async def _fetch_cluster_data() -> dict:
     """Build the cluster visualization payload from Redis and DB."""
-    if redis_client is None:
+    if redis_mod.redis_client is None:
         raise RuntimeError("Redis not initialized")
-    redis = redis_client
+    redis = redis_mod.redis_client
 
     async with AsyncSessionLocal() as db:
         # 1. Load clustering config from AppConfig

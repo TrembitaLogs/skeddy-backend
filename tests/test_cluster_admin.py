@@ -130,7 +130,7 @@ class TestClusterApiEndpoint:
         mock_redis._sets_store[f"cluster_members:{cluster_id}"] = {"dev1", "dev2"}
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
@@ -169,7 +169,7 @@ class TestClusterApiEndpoint:
         mock_redis = _make_fake_redis({})
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
@@ -187,7 +187,7 @@ class TestClusterApiEndpoint:
         mock_redis = _make_fake_redis({})
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
@@ -201,7 +201,7 @@ class TestClusterApiEndpoint:
         mock_redis = _make_fake_redis({})
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
@@ -233,7 +233,7 @@ class TestClusterApiEndpoint:
         mock_redis = _make_fake_redis({})
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
@@ -271,7 +271,7 @@ class TestClusterApiEndpoint:
         mock_redis = _make_fake_redis({})
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
@@ -285,7 +285,7 @@ class TestClusterApiEndpoint:
         mock_redis = _make_fake_redis({})
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
@@ -338,7 +338,7 @@ class TestClusterApiEndpoint:
         mock_redis._sets_store[f"cluster_members:{cluster_id}"] = {"d1", "d2"}
 
         with (
-            patch("app.admin.cluster_map.redis_client", mock_redis),
+            patch("app.redis.redis_client", mock_redis),
             patch("app.admin.cluster_map.AsyncSessionLocal", _session_factory(db_session)),
         ):
             data = await _fetch_cluster_data()
