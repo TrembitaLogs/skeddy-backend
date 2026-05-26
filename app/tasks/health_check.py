@@ -159,7 +159,7 @@ async def check_device_health() -> None:
                                     await remove_device_from_cluster(
                                         device.device_id, redis_client
                                     )
-                                except Exception:
+                                except Exception:  # broad: background task — must not die
                                     logger.warning(
                                         "Failed to remove device %s from cluster after offline",
                                         device.device_id,
@@ -181,7 +181,7 @@ async def check_device_health() -> None:
                             await db.commit()
                             try:
                                 await remove_device_from_cluster(device.device_id, redis_client)
-                            except Exception:
+                            except Exception:  # broad: background task — must not die
                                 logger.warning(
                                     "Failed to remove device %s from cluster after offline",
                                     device.device_id,

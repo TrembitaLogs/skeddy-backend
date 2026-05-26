@@ -66,5 +66,5 @@ class PushTemplateAdmin(ModelView, model=PushTemplate):
 
         try:
             await invalidate_push_templates(redis_client)
-        except Exception:
+        except Exception:  # broad: admin UI callback — cache miss must never break the view
             logger.warning("Cache invalidation failed for push templates", exc_info=True)
