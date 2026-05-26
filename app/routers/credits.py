@@ -1,6 +1,7 @@
 """Credit purchase endpoint for Google Play in-app purchases."""
 
 import logging
+from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -36,6 +37,23 @@ from app.services.legacy_credit_service import RestoreStatus, try_restore_legacy
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/credits", tags=["credits"])
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumeRequest:
+    """Parameters for credit-consume-and-persist flow.
+
+    Bundles previously-positional args for readability and test ergonomics.
+    """
+
+    order: PurchaseOrder
+    gp_result: "GooglePurchaseResult"
+    product_id: str
+    purchase_token: str
+    user_id: UUID
+    redis: Redis
+    response: Response
+    gp_service: GooglePlayService
 
 
 def _create_google_play_service() -> GooglePlayService:
@@ -248,60 +266,54 @@ async def _verify_with_google_play(
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
 
 
-async def _consume_and_persist(
-    order: PurchaseOrder,
-    gp_result: "GooglePurchaseResult",
-    product_id: str,
-    purchase_token: str,
-    user_id: UUID,
-    db: AsyncSession,
-    redis: Redis,
-    response: Response,
-    gp_service: GooglePlayService,
-) -> PurchaseResponse:
+async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> PurchaseResponse:
     """Handle Google consume flow: already_consumed recovery, consume API, persist CONSUMED, finalize."""
     # Already consumed by Google (crash recovery path)
-    if gp_result.already_consumed:
-        order.status = PurchaseStatus.CONSUMED.value
+    if req.gp_result.already_consumed:
+        req.order.status = PurchaseStatus.CONSUMED.value
         try:
             await db.commit()
         except IntegrityError:
             await db.rollback()
-            logger.info("google_order_id race (already_consumed): order_id=%s", gp_result.order_id)
-            return await _handle_order_id_conflict(
-                gp_result.order_id, user_id, db, redis, response
+            logger.info(
+                "google_order_id race (already_consumed): order_id=%s", req.gp_result.order_id
             )
-        return await _finalize_purchase(order, user_id, db, redis, response)
+            return await _handle_order_id_conflict(
+                req.gp_result.order_id, req.user_id, db, req.redis, req.response
+            )
+        return await _finalize_purchase(req.order, req.user_id, db, req.redis, req.response)
 
     # Consume purchase via Google Play API
     try:
-        consumed = await gp_service.consume_purchase(product_id, purchase_token)
+        consumed = await req.gp_service.consume_purchase(req.product_id, req.purchase_token)
     except (OSError, TimeoutError, HttpError) as exc:
         logger.error(
             "Google Play consume failed: user_id=%s, product_id=%s: %s",
-            user_id,
-            product_id,
+            req.user_id,
+            req.product_id,
             exc,
             exc_info=True,
         )
-        order.status = PurchaseStatus.FAILED.value
+        req.order.status = PurchaseStatus.FAILED.value
         await db.commit()
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
     if not consumed:
-        order.status = PurchaseStatus.FAILED.value
+        req.order.status = PurchaseStatus.FAILED.value
         await db.commit()
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
 
     # Persist CONSUMED status
-    order.status = PurchaseStatus.CONSUMED.value
+    req.order.status = PurchaseStatus.CONSUMED.value
     try:
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        logger.info("google_order_id race (consume): order_id=%s", gp_result.order_id)
-        return await _handle_order_id_conflict(gp_result.order_id, user_id, db, redis, response)
+        logger.info("google_order_id race (consume): order_id=%s", req.gp_result.order_id)
+        return await _handle_order_id_conflict(
+            req.gp_result.order_id, req.user_id, db, req.redis, req.response
+        )
 
-    return await _finalize_purchase(order, user_id, db, redis, response)
+    return await _finalize_purchase(req.order, req.user_id, db, req.redis, req.response)
 
 
 @router.post("/purchase", response_model=PurchaseResponse, status_code=201)
@@ -375,15 +387,17 @@ async def purchase_credits(
 
     # 5-8. Consume, persist, and finalize
     return await _consume_and_persist(
-        order,
-        gp_result,
-        body.product_id,
-        body.purchase_token,
-        current_user.id,
+        ConsumeRequest(
+            order=order,
+            gp_result=gp_result,
+            product_id=body.product_id,
+            purchase_token=body.purchase_token,
+            user_id=current_user.id,
+            redis=redis,
+            response=response,
+            gp_service=gp_service,
+        ),
         db,
-        redis,
-        response,
-        gp_service,
     )
 
 
