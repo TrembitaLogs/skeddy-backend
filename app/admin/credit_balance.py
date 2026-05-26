@@ -12,11 +12,11 @@ from sqlalchemy.orm import selectinload
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
+import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import TransactionType
 from app.models.user import User
-from app.redis import redis_client
 from app.services.credit_service import add_credits
 from app.services.fcm_service import send_balance_adjusted
 
@@ -130,11 +130,11 @@ class CreditBalanceAdmin(ModelView, model=CreditBalance):
                 if error is None and not form_description:
                     error = "Description is required for audit trail."
 
-                if error is None and redis_client is None:
+                if error is None and redis_mod.redis_client is None:
                     error = "Redis is not available — cannot adjust balance."
 
                 if error is None:
-                    _redis = redis_client
+                    _redis = redis_mod.redis_client
                     assert _redis is not None  # checked above
                     try:
                         new_balance = await add_credits(
