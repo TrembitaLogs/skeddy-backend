@@ -35,3 +35,12 @@ def test_redis_url_unchanged_when_password_already_in_url():
         REDIS_PASSWORD="ignored",
     )
     assert s.redis_dsn == "redis://:embedded@localhost:6379/0"
+
+
+def test_redis_url_unchanged_when_url_has_username():
+    """ACL username without password — don't silently drop the username by injecting."""
+    s = _base_settings(
+        REDIS_URL="redis://myacl:@localhost:6379/0",
+        REDIS_PASSWORD="ignored",
+    )
+    assert s.redis_dsn == "redis://myacl:@localhost:6379/0"

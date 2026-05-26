@@ -25,7 +25,9 @@ class Settings(BaseSettings):
             return self.REDIS_URL
 
         parts = urlsplit(self.REDIS_URL)
-        if parts.password:
+        # Don't inject if URL already carries any credentials (username or password,
+        # even if empty) — avoids silently dropping a Redis ACL username.
+        if parts.username is not None or parts.password is not None:
             return self.REDIS_URL
 
         netloc = f":{self.REDIS_PASSWORD}@{parts.hostname or 'localhost'}"

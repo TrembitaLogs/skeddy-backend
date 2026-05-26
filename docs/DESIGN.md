@@ -159,7 +159,7 @@ FastAPI dependency providers injected via `Depends()`.
 |---|---|
 | `auth.py` | `get_current_user` — decodes and validates JWT access token; raises `INVALID_OR_EXPIRED_TOKEN` on failure |
 | `device_auth.py` | `get_paired_device` — validates `X-Device-Id` + `X-Device-Token` headers for Search App routes |
-| `redis.py` | `get_redis` — yields the shared Redis client; raises `SERVICE_UNAVAILABLE` if Redis is not initialized |
+| `redis.py` | `get_redis` — yields the shared Redis client; raises `RuntimeError` (→ HTTP 500 `INTERNAL_ERROR`) if `init_redis()` was not called in lifespan |
 
 ### `app/utils/`
 
@@ -235,8 +235,8 @@ Full details deferred to `AUTH.md` (Task 16). Summary:
 
 - pytest with `asyncio_mode = "auto"` (all async tests run without decorator).
 - Real PostgreSQL via Docker / testcontainers (see `tests/conftest.py`); no mocked DB.
-- Coverage threshold: 70% (`--cov-fail-under=70`), enforced in CI.
-- Approximately 1,941 test functions across 131 test files at time of writing.
+- Coverage threshold: 85% (`--cov-fail-under=85`), enforced in CI. Current actual coverage ~94.6%.
+- Approximately 1,977 test functions across 131 test files at time of writing.
 - Load tests under `tests/load/` are excluded from the default run (`--ignore=tests/load`).
 
 ---
