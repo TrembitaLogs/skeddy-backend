@@ -178,30 +178,18 @@ class TestAdminAuthAuthenticate:
         assert result is False
 
 
-def test_admin_password_loaded_correctly_from_env(monkeypatch, tmp_path):
+def test_admin_password_loaded_correctly_from_env(monkeypatch):
     """Regression: .env stores bcrypt hash with literal `$2b$` prefix.
 
     Verify pydantic-settings does NOT interpolate `$$` and that admin
     auth actually works with the value as-stored in .env.
     """
     raw_hash = bcrypt.hashpw(b"test-password", bcrypt.gensalt(rounds=4)).decode()
-    env_file = tmp_path / ".env"
-    env_file.write_text(f"ADMIN_PASSWORD={raw_hash}\n")
 
-    # Provide all required settings fields via monkeypatched env vars so the
-    # test is fully isolated from the real .env file on disk.
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/testdb")
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-that-is-long-enough-for-tests")
     monkeypatch.setenv("ADMIN_PASSWORD", raw_hash)
-
-    # Use _env_file=None so pydantic-settings reads ONLY from os.environ
-    # (monkeypatched above), not from any .env file on disk.
-    from importlib import reload
-
-    import app.config as config_module
-
-    reload(config_module)
 
     from app.config import Settings
 
