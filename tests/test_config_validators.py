@@ -34,3 +34,44 @@ def test_empty_admin_password_allowed_in_dev():
         ADMIN_PASSWORD="",
     )
     assert s.ADMIN_PASSWORD == ""
+
+
+def test_cors_localhost_http_allowed_in_production():
+    """Allow http:// for localhost / 127.0.0.1 dev frontends (any port).
+
+    Real prod frontends still must use https://; only the loopback exception applies.
+    """
+    s = Settings(
+        **{
+            **_PROD_BASE,
+            "CORS_ORIGINS": (
+                "https://app.skeddy.net,"
+                "http://localhost:3000,"
+                "http://localhost:5173,"
+                "http://127.0.0.1:3000,"
+                "http://127.0.0.1:5173"
+            ),
+        },
+        ADMIN_PASSWORD="$2b$12$abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmno",
+    )
+    assert "localhost" in s.CORS_ORIGINS
+
+
+def test_cors_non_localhost_http_blocked_in_production():
+    """A bare http:// to a non-loopback host is still a config error in prod."""
+    with pytest.raises(ValidationError, match="CORS_ORIGINS"):
+        Settings(
+            **{**_PROD_BASE, "CORS_ORIGINS": "https://app.skeddy.net,http://evil.example.com"},
+            ADMIN_PASSWORD="$2b$12$abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmno",
+        )
+
+
+def test_cors_localhost_without_port_allowed():
+    s = Settings(
+        **{
+            **_PROD_BASE,
+            "CORS_ORIGINS": "https://app.skeddy.net,http://localhost,http://127.0.0.1",
+        },
+        ADMIN_PASSWORD="$2b$12$abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmno",
+    )
+    assert "localhost" in s.CORS_ORIGINS

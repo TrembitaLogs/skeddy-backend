@@ -1,8 +1,13 @@
 import logging
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# http:// is allowed only for localhost / 127.0.0.1 dev frontends (any port).
+# Other http:// origins are blocked in production/staging — they signal a misconfig.
+_LOCALHOST_HTTP_RE = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$")
 
 
 class Settings(BaseSettings):
@@ -149,10 +154,15 @@ class Settings(BaseSettings):
         non_https = [
             o.strip()
             for o in self.CORS_ORIGINS.split(",")
-            if o.strip() and not o.strip().startswith("https://")
+            if o.strip()
+            and not o.strip().startswith("https://")
+            and not _LOCALHOST_HTTP_RE.match(o.strip())
         ]
         if non_https:
-            raise ValueError(f"All CORS_ORIGINS must use HTTPS in production/staging: {non_https}")
+            raise ValueError(
+                "CORS_ORIGINS must use HTTPS in production/staging "
+                f"(http:// allowed only for localhost/127.0.0.1): {non_https}"
+            )
         if not self.SENTRY_DSN:
             _logger.warning("SENTRY_DSN is not set — error tracking is disabled")
         return self
