@@ -53,6 +53,21 @@ class TestSendPasswordResetCodeMessage:
             assert kwargs["start_tls"] is True
 
 
+class TestSmtpTimeout:
+    """Verify that aiosmtplib.send is called with an explicit timeout to prevent
+    hanging on unresponsive SMTP servers."""
+
+    async def test_timeout_passed_to_aiosmtplib(self):
+        with patch(
+            "app.services.email_service.aiosmtplib.send", new_callable=AsyncMock
+        ) as mock_send:
+            await send_password_reset_code("user@example.com", "123456")
+
+            _, kwargs = mock_send.call_args
+            assert "timeout" in kwargs, "aiosmtplib.send must be called with explicit timeout"
+            assert kwargs["timeout"] == 10
+
+
 class TestResetCodeInBody:
     """Verify reset code is embedded correctly in email body."""
 

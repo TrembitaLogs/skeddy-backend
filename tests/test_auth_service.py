@@ -30,6 +30,30 @@ def test_hash_password_returns_bcrypt_hash():
     assert hashed.startswith("$2b$")
 
 
+def test_get_dummy_hash_returns_valid_bcrypt_hash():
+    from app.services.auth_service import get_dummy_hash
+
+    h = get_dummy_hash()
+    assert h.startswith("$2b$")
+    assert verify_password("timing-safe-dummy", h) is True
+
+
+def test_get_dummy_hash_is_stable():
+    """Subsequent calls return the same hash value (cached, not regenerated)."""
+    from app.services.auth_service import get_dummy_hash
+
+    assert get_dummy_hash() == get_dummy_hash()
+
+
+def test_get_dummy_hash_does_not_match_real_passwords():
+    from app.services.auth_service import get_dummy_hash
+
+    h = get_dummy_hash()
+    assert verify_password("admin", h) is False
+    assert verify_password("password", h) is False
+    assert verify_password("", h) is False
+
+
 def test_verify_password_correct():
     hashed = hash_password("testpass")
     assert verify_password("testpass", hashed) is True

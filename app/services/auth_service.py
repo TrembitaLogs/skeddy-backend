@@ -110,6 +110,20 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode()[:_BCRYPT_MAX_BYTES], hashed_password.encode())
 
 
+# Pre-computed bcrypt hash for timing-safe login verification: when a user is
+# not found we still run verify_password against this dummy hash so an attacker
+# cannot distinguish missing users from wrong passwords by response time.
+_DUMMY_HASH: str | None = None
+
+
+def get_dummy_hash() -> str:
+    """Return a stable bcrypt hash for timing-safe password checks. Lazy-computed."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password("timing-safe-dummy")
+    return _DUMMY_HASH
+
+
 def create_access_token(user_id: UUID) -> str:
     now = datetime.now(UTC)
     payload = {

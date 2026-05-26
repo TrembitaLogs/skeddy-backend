@@ -3,6 +3,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.middleware.rate_limiter import limiter
+
 HEALTH_URL = "/health"
 DETAIL_KEY = "test-admin-secret"
 HEALTH_DETAIL_HEADERS = {"X-Admin-Secret": DETAIL_KEY}
@@ -202,6 +204,33 @@ async def test_health_query_param_no_longer_exposes_details(app_client):
     assert "status" in data
     assert "postgres" not in data
     assert "redis" not in data
+
+
+@pytest.mark.asyncio
+async def test_health_endpoint_rate_limited(app_client):
+    """GET /health must enforce a per-IP rate limit to deter abuse of the admin-secret check.
+
+    Limit: 30 requests/minute per IP. 31st request returns 429.
+    """
+    from limits.storage import MemoryStorage
+
+    original_storage = limiter._limiter.storage
+    limiter._limiter.storage = MemoryStorage()
+    limiter.enabled = True
+
+    try:
+        for i in range(30):
+            resp = await app_client.get(HEALTH_URL)
+            assert resp.status_code == 200, (
+                f"Request {i + 1} should succeed, got {resp.status_code}"
+            )
+
+        resp = await app_client.get(HEALTH_URL)
+        assert resp.status_code == 429
+        assert resp.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+    finally:
+        limiter._limiter.storage = original_storage
+        limiter.enabled = False
 
 
 @pytest.mark.asyncio
