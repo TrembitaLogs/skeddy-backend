@@ -14,6 +14,9 @@ engine = create_async_engine(
     pool_pre_ping=True,
 )
 
+# expire_on_commit=False: ORM attributes remain accessible after commit
+# within the same async session (needed for response serialization after
+# the transactional dependency commits and yields back to the route handler).
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

@@ -22,7 +22,12 @@ async def sync_language_dependency(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """Yield control to the route handler, then sync X-Language header to DB."""
+    """Post-response language sync: yields immediately, then updates user.language after the route handler completes.
+
+    Uses FastAPI's yield-dependency pattern so the language update does
+    NOT block the HTTP response. If the route handler raises, code after
+    yield is skipped — that's acceptable for a best-effort sync.
+    """
     yield
     # Post-response: update language if the authenticated user sent X-Language
     uid = user_id_ctx.get("")
