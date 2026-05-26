@@ -251,8 +251,20 @@ class TestFullAppLifecycle:
         # Mock all background task functions to prevent actual DB/Redis access
         mocks = {path: _make_mock_coroutine(name) for path, name in TASK_MODULES.items()}
 
+        fake_redis = AsyncMock()
+        fake_redis.ping = AsyncMock(return_value=True)
+
+        fake_session = AsyncMock()
+        fake_session.execute = AsyncMock(return_value=None)
+        fake_session_ctx = MagicMock()
+        fake_session_ctx.__aenter__ = AsyncMock(return_value=fake_session)
+        fake_session_ctx.__aexit__ = AsyncMock(return_value=False)
+        fake_async_session_local = MagicMock(return_value=fake_session_ctx)
+
         patches = [patch(path, m) for path, m in mocks.items()]
         patches.append(patch("app.main.initialize_firebase", return_value=None))
+        patches.append(patch("app.redis.redis_client", fake_redis))
+        patches.append(patch("app.main.AsyncSessionLocal", fake_async_session_local))
 
         for p in patches:
             p.start()
@@ -275,6 +287,16 @@ class TestFullAppLifecycle:
         """App starts even when Firebase initialization fails."""
         mocks = {path: _make_mock_coroutine(name) for path, name in TASK_MODULES.items()}
 
+        fake_redis = AsyncMock()
+        fake_redis.ping = AsyncMock(return_value=True)
+
+        fake_session = AsyncMock()
+        fake_session.execute = AsyncMock(return_value=None)
+        fake_session_ctx = MagicMock()
+        fake_session_ctx.__aenter__ = AsyncMock(return_value=fake_session)
+        fake_session_ctx.__aexit__ = AsyncMock(return_value=False)
+        fake_async_session_local = MagicMock(return_value=fake_session_ctx)
+
         patches = [patch(path, m) for path, m in mocks.items()]
         patches.append(
             patch(
@@ -282,6 +304,8 @@ class TestFullAppLifecycle:
                 side_effect=RuntimeError("No credentials"),
             )
         )
+        patches.append(patch("app.redis.redis_client", fake_redis))
+        patches.append(patch("app.main.AsyncSessionLocal", fake_async_session_local))
 
         for p in patches:
             p.start()

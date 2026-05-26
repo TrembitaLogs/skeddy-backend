@@ -156,6 +156,7 @@ async def fake_redis():
     redis.mget = AsyncMock(side_effect=mock_mget)
     redis.incr = AsyncMock(side_effect=mock_incr)
     redis.expire = AsyncMock(side_effect=mock_expire)
+    redis.ping = AsyncMock(return_value=True)
     redis._store = store
     return redis
 
@@ -204,13 +205,18 @@ async def app_client(db_session, fake_redis):
     orig_cluster_session = cluster_map_mod.AsyncSessionLocal
     cluster_map_mod.AsyncSessionLocal = test_session_maker
 
+    # Patch app.redis.redis_client so /health endpoint (which accesses it directly)
+    # gets the fake rather than None, avoiding AttributeError after exception narrowing.
+    import app.redis as redis_mod
+
     transport = ASGITransport(app=app)
-    async with AsyncClient(
-        transport=transport,
-        base_url="http://test",
-        headers={"Content-Type": "application/json"},
-    ) as client:
-        yield client
+    with patch.object(redis_mod, "redis_client", fake_redis):
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Content-Type": "application/json"},
+        ) as client:
+            yield client
 
     dashboard_mod.AsyncSessionLocal = orig_session_local
     cluster_map_mod.AsyncSessionLocal = orig_cluster_session

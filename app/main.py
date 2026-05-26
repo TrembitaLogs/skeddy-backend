@@ -6,8 +6,10 @@ from contextlib import asynccontextmanager
 import sentry_sdk
 from fastapi import APIRouter, Depends, FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
+from redis.exceptions import RedisError
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
 import app.redis as redis_mod
@@ -143,13 +145,13 @@ async def health_check(x_admin_secret: str = Header("", alias="X-Admin-Secret"))
         async with AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
         postgres_ok = True
-    except Exception:
+    except (SQLAlchemyError, OSError):
         logger.warning("Health check: PostgreSQL unavailable", exc_info=True)
 
     try:
         await redis_mod.redis_client.ping()  # type: ignore[misc]
         redis_ok = True
-    except Exception:
+    except (RedisError, OSError):
         logger.warning("Health check: Redis unavailable", exc_info=True)
 
     status = "ok" if postgres_ok and redis_ok else "degraded"
