@@ -133,7 +133,7 @@ class ResilientLimiter(Limiter):
 
 limiter: ResilientLimiter = ResilientLimiter(
     key_func=get_remote_address,
-    storage_uri=settings.REDIS_URL,
+    storage_uri=settings.redis_dsn,
     headers_enabled=True,
 )
 

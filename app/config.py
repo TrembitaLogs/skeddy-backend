@@ -1,7 +1,8 @@
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import model_validator
+from pydantic import computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +34,23 @@ class Settings(BaseSettings):
 
     # Redis
     REDIS_URL: str
+    REDIS_PASSWORD: str = ""
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def redis_dsn(self) -> str:
+        """Effective Redis URL with REDIS_PASSWORD injected if missing in URL."""
+        if not self.REDIS_PASSWORD:
+            return self.REDIS_URL
+
+        parts = urlsplit(self.REDIS_URL)
+        if parts.password:
+            return self.REDIS_URL
+
+        netloc = f":{self.REDIS_PASSWORD}@{parts.hostname or 'localhost'}"
+        if parts.port:
+            netloc += f":{parts.port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
     # JWT
     JWT_SECRET: str

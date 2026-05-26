@@ -9,7 +9,7 @@ redis_client: Redis = None  # type: ignore[assignment]  # set by init_redis() in
 def init_redis() -> Redis:
     """Create the async Redis client. Called once during FastAPI lifespan startup."""
     global redis_client
-    redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+    redis_client = aioredis.from_url(settings.redis_dsn, decode_responses=True)
     return redis_client
 
 
