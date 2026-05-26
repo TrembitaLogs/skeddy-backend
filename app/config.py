@@ -156,7 +156,7 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must be at least 32 characters in production/staging")
 
         if not self.ADMIN_PASSWORD:
-            _logger.warning("ADMIN_PASSWORD is not set — admin panel login is disabled")
+            raise ValueError("ADMIN_PASSWORD must be set in production (bcrypt hash required)")
         if not self.ADMIN_SECRET_KEY or len(self.ADMIN_SECRET_KEY) < 32:
             raise ValueError(
                 "ADMIN_SECRET_KEY must be set and at least 32 characters in production/staging"
