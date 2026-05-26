@@ -23,5 +23,6 @@ async def close_redis() -> None:
 
 async def get_redis() -> Redis:
     """FastAPI dependency that returns the async Redis client."""
-    assert redis_client is not None, "Redis not initialized — call init_redis() in lifespan"
+    if redis_client is None:
+        raise RuntimeError("Redis not initialized — call init_redis() in lifespan")
     return redis_client
