@@ -13,3 +13,21 @@ services:
   app:
     ports:
       - "8000:8000"
+
+  # Backup service is prod-only — disable locally via an unused profile.
+  # Run on demand with: docker compose --profile backup up -d backup
+  backup:
+    profiles: ["backup"]
+
+  # Observability stack is prod-only — disable locally via an unused profile.
+  # Run on demand with: docker compose --profile observability up -d
+  loki:
+    profiles: ["observability"]
+  promtail:
+    profiles: ["observability"]
+  grafana:
+    profiles: ["observability"]
+  alertmanager:
+    profiles: ["observability"]
+  alert-bridge:
+    profiles: ["observability"]
