@@ -76,7 +76,7 @@ Each file is an `APIRouter` mounted under `/api/v1`. All routes receive the `syn
 | `rides.py` | `POST /rides` (create ride event), `GET /rides/events` (paginated event stream) |
 | `search.py` | `POST /search/start`, `POST /search/stop`, `GET /search/status`, `POST /search/device-override` |
 
-A separate `GET /health` route at the app root reports `{"status": "ok"|"degraded"}`, with component details exposed only when a valid `X-Admin-Secret` header is supplied.
+A separate `GET /health` route at the app root reports `{"status": "ok"|"degraded"}`, with component details exposed only when a valid `X-Admin-Secret` header is supplied. Rate-limited at 30 req/min per IP to deter `X-Admin-Secret` probing.
 
 ### `app/services/`
 
@@ -227,7 +227,7 @@ Full details deferred to `AUTH.md` (Task 16). Summary:
 - **Error tracking:** Sentry with `FastApiIntegration`; enabled when `SENTRY_DSN` is set. Background task crashes reported via `task_supervisor.py`.
 - **Structured logs:** `python-json-logger` produces JSON lines; `DEBUG` env var controls log level.
 - **Request correlation:** `RequestIdMiddleware` injects a UUID `X-Request-ID` on every request; included in log records for tracing.
-- **Health endpoint:** `GET /health` — returns `{"status": "ok"|"degraded"}` with optional per-component detail gated by admin secret.
+- **Health endpoint:** `GET /health` — returns `{"status": "ok"|"degraded"}` with optional per-component detail gated by admin secret. Rate-limited to 30 req/min per IP.
 
 ---
 

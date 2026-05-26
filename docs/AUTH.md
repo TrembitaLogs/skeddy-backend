@@ -368,6 +368,13 @@ authentication additionally key on user ID for their per-user limit.
 | `POST /reset-password`    | 10/min   | IP       |
 | `DELETE /account`         | 60/min   | user ID  |
 | `POST /search-login`      | 5/min    | IP       |
+| `GET  /health`            | 30/min   | IP       |
+
+`/health` is not an auth endpoint, but is listed here for completeness — the
+per-IP limit exists to deter `X-Admin-Secret` probing via timing differences
+in the detailed response. The default unauthenticated response (`{"status":
+"ok"|"degraded"}`) is safe to expose to load balancers and uptime checks at a
+modest cadence.
 
 Rate-limit headers (`X-RateLimit-Limit`, `X-RateLimit-Remaining`,
 `X-RateLimit-Reset`, `Retry-After`) are injected into every response by
@@ -400,9 +407,10 @@ The admin panel (`/admin/`) uses a separate authentication path implemented in
   ranges. Requests from IPs outside the allowlist are denied before credentials
   are checked. If `ADMIN_ALLOWED_IPS` is empty, all IPs are permitted.
 - **Session**: Starlette `SessionMiddleware` with `ADMIN_SECRET_KEY` (≥ 32
-  characters in production). On successful login the session is cleared and
-  re-populated (`request.session.update({"admin_authenticated": True})`) to
-  prevent session fixation.
+  characters in production). Session cookie lifetime is `max_age = 8 hours`.
+  On successful login the session is cleared and re-populated
+  (`request.session.update({"admin_authenticated": True})`) to prevent session
+  fixation.
 - **Logout**: clears the session entirely.
 - **Per-request check**: every admin request calls `authenticate`, which
   re-checks both IP allowlist and `session["admin_authenticated"]`.
