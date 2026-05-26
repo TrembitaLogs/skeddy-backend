@@ -9,6 +9,7 @@ from uuid import UUID
 
 from fastapi import Depends, Request
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -38,5 +39,5 @@ async def sync_language_dependency(
         if current is not None and current != lang:
             await db.execute(update(User).where(User.id == UUID(uid)).values(language=lang))
             await db.commit()
-    except Exception:
+    except (SQLAlchemyError, ValueError):
         logger.debug("Language sync failed for user %s", uid, exc_info=True)

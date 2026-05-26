@@ -4,6 +4,7 @@ from email.message import EmailMessage
 import aiosmtplib
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -200,8 +201,8 @@ async def send_welcome_email(
     if db is not None and redis is not None:
         try:
             bonus_amount = await get_registration_bonus_credits(db, redis)
-        # Broad catch: any failure in bonus lookup must not block the welcome email.
-        except Exception:
+        # Bonus lookup can fail via DB or Redis; must not block the welcome email.
+        except (SQLAlchemyError, RedisError):
             logger.warning(
                 "Failed to read registration bonus for welcome email, using default",
                 exc_info=True,
