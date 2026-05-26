@@ -41,9 +41,11 @@ def _mock_push_templates():
 class TestInitializeFirebaseWithFilePath:
     """Test initialization via FIREBASE_CREDENTIALS_PATH."""
 
-    def test_initializes_with_file_path(self, _reset_firebase_apps):
+    def test_initializes_with_file_path(self, _reset_firebase_apps, tmp_path):
         mock_fa = _reset_firebase_apps
         mock_cred = MagicMock()
+        creds_file = tmp_path / "creds.json"
+        creds_file.write_text('{"type": "service_account", "project_id": "test"}')
 
         with (
             patch(
@@ -51,12 +53,12 @@ class TestInitializeFirebaseWithFilePath:
             ) as mock_cert,
             patch("app.services.fcm_service.settings") as mock_settings,
         ):
-            mock_settings.FIREBASE_CREDENTIALS_PATH = "/path/to/creds.json"
+            mock_settings.FIREBASE_CREDENTIALS_PATH = str(creds_file)
             mock_settings.FIREBASE_CREDENTIALS_JSON = ""
 
             initialize_firebase()
 
-            mock_cert.assert_called_once_with("/path/to/creds.json")
+            mock_cert.assert_called_once_with({"type": "service_account", "project_id": "test"})
             mock_fa.initialize_app.assert_called_once_with(mock_cred)
 
 
@@ -82,9 +84,11 @@ class TestInitializeFirebaseWithJSON:
             mock_cert.assert_called_once_with({"type": "service_account", "project_id": "test"})
             mock_fa.initialize_app.assert_called_once_with(mock_cred)
 
-    def test_file_path_takes_priority_over_json(self, _reset_firebase_apps):
+    def test_file_path_takes_priority_over_json(self, _reset_firebase_apps, tmp_path):
         _ = _reset_firebase_apps
         mock_cred = MagicMock()
+        creds_file = tmp_path / "creds.json"
+        creds_file.write_text('{"type": "service_account", "source": "file"}')
 
         with (
             patch(
@@ -92,13 +96,13 @@ class TestInitializeFirebaseWithJSON:
             ) as mock_cert,
             patch("app.services.fcm_service.settings") as mock_settings,
         ):
-            mock_settings.FIREBASE_CREDENTIALS_PATH = "/path/to/creds.json"
+            mock_settings.FIREBASE_CREDENTIALS_PATH = str(creds_file)
             mock_settings.FIREBASE_CREDENTIALS_JSON = '{"type": "service_account"}'
 
             initialize_firebase()
 
             # File path should be used, not JSON
-            mock_cert.assert_called_once_with("/path/to/creds.json")
+            mock_cert.assert_called_once_with({"type": "service_account", "source": "file"})
 
 
 class TestInitializeFirebaseReinitialization:
@@ -129,7 +133,7 @@ class TestInitializeFirebaseNoCredentials:
             mock_settings.FIREBASE_CREDENTIALS_PATH = ""
             mock_settings.FIREBASE_CREDENTIALS_JSON = ""
 
-            with pytest.raises(ValueError, match="Firebase credentials not configured"):
+            with pytest.raises(ValueError, match="Neither FIREBASE_CREDENTIALS_PATH"):
                 initialize_firebase()
 
     def test_raises_value_error_when_none_credentials(self, _reset_firebase_apps):
@@ -137,7 +141,7 @@ class TestInitializeFirebaseNoCredentials:
             mock_settings.FIREBASE_CREDENTIALS_PATH = None
             mock_settings.FIREBASE_CREDENTIALS_JSON = None
 
-            with pytest.raises(ValueError, match="Firebase credentials not configured"):
+            with pytest.raises(ValueError, match="Neither FIREBASE_CREDENTIALS_PATH"):
                 initialize_firebase()
 
 

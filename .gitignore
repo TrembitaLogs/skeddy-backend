@@ -51,6 +51,7 @@ docs/
 
 # Firebase credentials
 firebase-credentials.json
+secrets/
 
 # SSL/TLS certificates and private keys
 certbot/conf/live/

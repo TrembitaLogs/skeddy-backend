@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from pathlib import Path
 from uuid import UUID
 
 import firebase_admin
@@ -25,6 +26,29 @@ from app.services.config_service import get_push_templates
 logger = logging.getLogger(__name__)
 
 
+def _load_firebase_credentials(path: str | None, json_blob: str | None) -> dict[str, object]:
+    """Load Firebase service account credentials from file or inline JSON.
+
+    File path takes precedence — preferred for production (chmod 600 + Docker secrets).
+    Inline JSON kept for backward compatibility with existing dev environments.
+    """
+    if path:
+        cred_path = Path(path)
+        if not cred_path.exists():
+            raise FileNotFoundError(f"Firebase credentials file not found: {path}")
+        result: dict[str, object] = json.loads(cred_path.read_text())
+        return result
+
+    if json_blob:
+        try:
+            result = json.loads(json_blob)
+            return result
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Firebase credentials JSON is invalid: {e}") from e
+
+    raise ValueError("Neither FIREBASE_CREDENTIALS_PATH nor FIREBASE_CREDENTIALS_JSON is set")
+
+
 def initialize_firebase() -> None:
     """Initialize Firebase Admin SDK with service account credentials.
 
@@ -39,18 +63,12 @@ def initialize_firebase() -> None:
         logger.debug("Firebase already initialized, skipping")
         return
 
-    if settings.FIREBASE_CREDENTIALS_PATH:
-        cred = credentials.Certificate(settings.FIREBASE_CREDENTIALS_PATH)
-        logger.info("Firebase initialized with credentials file")
-    elif settings.FIREBASE_CREDENTIALS_JSON:
-        cred_dict = json.loads(settings.FIREBASE_CREDENTIALS_JSON)
-        cred = credentials.Certificate(cred_dict)
-        logger.info("Firebase initialized with JSON credentials")
-    else:
-        raise ValueError(
-            "Firebase credentials not configured. "
-            "Set FIREBASE_CREDENTIALS_PATH or FIREBASE_CREDENTIALS_JSON."
-        )
+    cred_data = _load_firebase_credentials(
+        path=settings.FIREBASE_CREDENTIALS_PATH,
+        json_blob=settings.FIREBASE_CREDENTIALS_JSON,
+    )
+    cred = credentials.Certificate(cred_data)
+    logger.info("Firebase initialized with credentials")
 
     firebase_admin.initialize_app(cred)
 
