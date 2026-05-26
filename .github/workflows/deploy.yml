@@ -56,7 +56,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            APP_VERSION=${{ github.sha }}
+            APP_VERSION=${{ steps.meta.outputs.version }}
 
   deploy:
     needs: build-and-push
