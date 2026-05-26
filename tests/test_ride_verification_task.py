@@ -416,7 +416,7 @@ class TestRunVerificationFallback:
                 side_effect=stop_after_one,
             ),
             patch(
-                "app.tasks.ride_verification.redis_client",
+                "app.tasks.ride_verification.redis_mod.redis_client",
                 new=AsyncMock(),
             ) as mock_redis,
         ):
@@ -515,7 +515,7 @@ class TestRunVerificationFallback:
                 side_effect=stop_after_one,
             ),
             patch(
-                "app.tasks.ride_verification.redis_client",
+                "app.tasks.ride_verification.redis_mod.redis_client",
                 new=AsyncMock(),
             ),
             pytest.raises(asyncio.CancelledError),

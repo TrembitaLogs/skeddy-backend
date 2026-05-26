@@ -387,7 +387,7 @@ class TestRunPurchaseRecovery:
                 side_effect=stop_after_one,
             ),
             patch(
-                "app.tasks.purchase_recovery.redis_client",
+                "app.tasks.purchase_recovery.redis_mod.redis_client",
                 new=AsyncMock(),
             ) as mock_redis,
         ):
@@ -496,7 +496,7 @@ class TestRunPurchaseRecovery:
                 side_effect=stop_after_one,
             ),
             patch(
-                "app.tasks.purchase_recovery.redis_client",
+                "app.tasks.purchase_recovery.redis_mod.redis_client",
                 new=AsyncMock(),
             ),
             pytest.raises(asyncio.CancelledError),

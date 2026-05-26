@@ -565,7 +565,7 @@ def patch_redis_client_for_task_tests(request):
         return
     from unittest.mock import MagicMock
 
-    with patch("app.tasks.cluster_manager.redis_client", new=MagicMock()):
+    with patch("app.tasks.cluster_manager.redis_mod.redis_client", new=MagicMock()):
         yield
 
 

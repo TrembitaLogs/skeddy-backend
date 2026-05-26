@@ -341,7 +341,7 @@ class TestDeviceOfflineRemovesFromCluster:
                 side_effect=asyncio.CancelledError(),
             ),
             patch("app.tasks.health_check.settings") as mock_settings,
-            patch("app.tasks.health_check.redis_client", new=MagicMock()),
+            patch("app.tasks.health_check.redis_mod.redis_client", new=MagicMock()),
         ):
             mock_settings.HEALTH_CHECK_INTERVAL_MINUTES = 5
             mock_settings.OFFLINE_NOTIFICATION_THRESHOLD_MINUTES = 30
@@ -408,7 +408,7 @@ class TestDeviceOfflineRemovesFromCluster:
                 side_effect=asyncio.CancelledError(),
             ),
             patch("app.tasks.health_check.settings") as mock_settings,
-            patch("app.tasks.health_check.redis_client", new=MagicMock()),
+            patch("app.tasks.health_check.redis_mod.redis_client", new=MagicMock()),
         ):
             mock_settings.HEALTH_CHECK_INTERVAL_MINUTES = 5
             mock_settings.OFFLINE_NOTIFICATION_THRESHOLD_MINUTES = 30
@@ -481,7 +481,7 @@ class TestDeviceOfflineRemovesFromCluster:
                 side_effect=asyncio.CancelledError(),
             ),
             patch("app.tasks.health_check.settings") as mock_settings,
-            patch("app.tasks.health_check.redis_client", new=MagicMock()),
+            patch("app.tasks.health_check.redis_mod.redis_client", new=MagicMock()),
         ):
             mock_settings.HEALTH_CHECK_INTERVAL_MINUTES = 5
             mock_settings.OFFLINE_NOTIFICATION_THRESHOLD_MINUTES = 30

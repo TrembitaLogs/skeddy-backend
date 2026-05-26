@@ -17,13 +17,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.app_config import AppConfig
 from app.models.credit_balance import CreditBalance
 from app.models.paired_device import PairedDevice
 from app.models.ride import Ride
 from app.models.search_status import SearchStatus
-from app.redis import redis_client
 from app.services.cluster_service import (
     build_clusters,
     write_clusters_to_redis,
@@ -253,11 +253,11 @@ async def run_cluster_manager() -> None:
     sleep_seconds = DEFAULT_CLUSTERING_REBUILD_INTERVAL_MINUTES * 60
 
     while True:
-        if redis_client is None:
+        if redis_mod.redis_client is None:
             logger.warning("Cluster manager: Redis not initialized, skipping cycle")
             await asyncio.sleep(sleep_seconds)
             continue
-        _redis = redis_client
+        _redis = redis_mod.redis_client
         try:
             async with AsyncSessionLocal() as db:
                 # Step 1: Read config

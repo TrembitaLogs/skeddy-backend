@@ -8,12 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import joinedload
 
+import app.redis as redis_mod
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.paired_device import PairedDevice
 from app.models.search_filters import SearchFilters
 from app.models.search_status import SearchStatus
-from app.redis import redis_client
 from app.schemas.fcm import NotificationType, create_search_offline_payload
 from app.services.cluster_service import remove_device_from_cluster
 from app.services.fcm_service import send_push
@@ -155,10 +155,10 @@ async def check_device_health() -> None:
                             if sent:
                                 device.offline_notified = True
                                 await db.commit()
-                                if redis_client is not None:
+                                if redis_mod.redis_client is not None:
                                     try:
                                         await remove_device_from_cluster(
-                                            device.device_id, redis_client
+                                            device.device_id, redis_mod.redis_client
                                         )
                                     except Exception:  # broad: background task — must not die
                                         logger.warning(
@@ -180,10 +180,10 @@ async def check_device_health() -> None:
                         else:
                             device.offline_notified = True
                             await db.commit()
-                            if redis_client is not None:
+                            if redis_mod.redis_client is not None:
                                 try:
                                     await remove_device_from_cluster(
-                                        device.device_id, redis_client
+                                        device.device_id, redis_mod.redis_client
                                     )
                                 except Exception:  # broad: background task — must not die
                                     logger.warning(

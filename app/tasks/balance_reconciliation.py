@@ -21,11 +21,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.ride import Ride
-from app.redis import redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -287,11 +287,11 @@ async def run_balance_reconciliation() -> None:
     await asyncio.sleep(INITIAL_DELAY_SECONDS)
 
     while True:
-        if redis_client is None:
+        if redis_mod.redis_client is None:
             logger.warning("Balance reconciliation: Redis not initialized, skipping cycle")
             await asyncio.sleep(RECONCILIATION_INTERVAL_SECONDS)
             continue
-        _redis = redis_client
+        _redis = redis_mod.redis_client
         try:
             force_full = await needs_full_run(_redis)
             if force_full:

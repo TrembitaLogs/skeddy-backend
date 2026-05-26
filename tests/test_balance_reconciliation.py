@@ -406,7 +406,7 @@ async def test_batch_processing_pauses_between_batches():
             new_callable=AsyncMock,
         ) as mock_sleep,
         patch(
-            "app.tasks.balance_reconciliation.redis_client",
+            "app.tasks.balance_reconciliation.redis_mod.redis_client",
             new_callable=AsyncMock,
         ),
     ):
@@ -752,7 +752,7 @@ async def test_main_loop_processes_users_and_sleeps():
             new_callable=AsyncMock,
         ) as mock_sleep,
         patch(
-            "app.tasks.balance_reconciliation.redis_client",
+            "app.tasks.balance_reconciliation.redis_mod.redis_client",
             new_callable=AsyncMock,
         ),
     ):
@@ -816,7 +816,7 @@ async def test_main_loop_marks_full_run():
             new_callable=AsyncMock,
         ) as mock_sleep,
         patch(
-            "app.tasks.balance_reconciliation.redis_client",
+            "app.tasks.balance_reconciliation.redis_mod.redis_client",
             new_callable=AsyncMock,
         ),
     ):
@@ -860,7 +860,7 @@ async def test_main_loop_survives_db_error():
             new_callable=AsyncMock,
         ) as mock_sleep,
         patch(
-            "app.tasks.balance_reconciliation.redis_client",
+            "app.tasks.balance_reconciliation.redis_mod.redis_client",
             new_callable=AsyncMock,
         ),
     ):
@@ -922,7 +922,7 @@ async def test_main_loop_per_user_error_doesnt_stop_others():
             new_callable=AsyncMock,
         ) as mock_sleep,
         patch(
-            "app.tasks.balance_reconciliation.redis_client",
+            "app.tasks.balance_reconciliation.redis_mod.redis_client",
             new_callable=AsyncMock,
         ),
     ):

@@ -20,9 +20,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.ride import Ride
-from app.redis import redis_client
 from app.services.credit_service import cache_balance
 from app.services.fcm_service import send_ride_credit_refunded
 from app.services.ping_service import process_expired_verifications
@@ -110,11 +110,11 @@ async def run_verification_fallback() -> None:
     await asyncio.sleep(INITIAL_DELAY_SECONDS)
 
     while True:
-        if redis_client is None:
+        if redis_mod.redis_client is None:
             logger.warning("Ride verification fallback: Redis not initialized, skipping cycle")
             await asyncio.sleep(VERIFICATION_INTERVAL_SECONDS)
             continue
-        _redis = redis_client
+        _redis = redis_mod.redis_client
         try:
             async with AsyncSessionLocal() as db:
                 user_ids = await get_users_with_expired_rides(db)

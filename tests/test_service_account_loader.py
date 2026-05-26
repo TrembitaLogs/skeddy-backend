@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -80,3 +81,37 @@ def test_label_propagates_to_all_messages_for_other_services(tmp_path: Path):
             env_path_var="GOOGLE_PLAY_CREDENTIALS_PATH",
             env_json_var="GOOGLE_PLAY_CREDENTIALS_JSON",
         )
+
+
+def test_unreadable_file_falls_back_to_json_blob(tmp_path: Path, caplog):
+    """Regression: PermissionError on credentials file should fall through to inline JSON.
+
+    When the container runs as a non-root user and the credentials file is owned
+    by the host user with mode 600, reading the file raises PermissionError.
+    Instead of crashing, the helper should log a warning and try the json_blob fallback.
+    """
+    creds_file = tmp_path / "sa.json"
+    creds_file.write_text('{"from": "file"}')
+    creds_file.chmod(0o000)  # remove all permissions
+    try:
+        with caplog.at_level(logging.WARNING):
+            result = _call(
+                path=str(creds_file),
+                json_blob='{"from":"blob"}',
+            )
+        assert result == {"from": "blob"}
+        assert any("not readable" in r.message for r in caplog.records)
+    finally:
+        creds_file.chmod(0o644)  # restore so tmp_path cleanup works
+
+
+def test_unreadable_file_no_blob_raises_value_error(tmp_path: Path):
+    """When the file is unreadable and no blob fallback, raise a clear ValueError."""
+    creds_file = tmp_path / "sa.json"
+    creds_file.write_text('{"from": "file"}')
+    creds_file.chmod(0o000)
+    try:
+        with pytest.raises(ValueError, match="Neither FIREBASE_CREDENTIALS_PATH"):
+            _call(path=str(creds_file), json_blob=None)
+    finally:
+        creds_file.chmod(0o644)

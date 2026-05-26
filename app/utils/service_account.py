@@ -1,8 +1,11 @@
 """Generic service-account credentials loader used by Firebase, Google Play, etc."""
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, cast
+
+logger = logging.getLogger(__name__)
 
 
 def load_service_account_credentials(
@@ -40,6 +43,16 @@ def load_service_account_credentials(
             return cast(dict[str, Any], json.loads(cred_path.read_text()))
         except json.JSONDecodeError as e:
             raise ValueError(f"{label} credentials file {path} contains invalid JSON: {e}") from e
+        except PermissionError as e:
+            # File exists but is not readable by the container's non-root user.
+            # Fall through to json_blob fallback so inline JSON still works.
+            # Operators can fix perms without a re-deploy.
+            logger.warning(
+                "%s credentials file %s is not readable (%s); falling back to inline JSON if set",
+                label,
+                path,
+                e,
+            )
 
     if json_blob:
         try:

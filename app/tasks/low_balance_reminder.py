@@ -20,9 +20,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.credit_balance import CreditBalance
-from app.redis import redis_client
 from app.services.credit_service import (
     get_max_ride_credits,
     low_balance_notified_key,
@@ -110,11 +110,11 @@ async def run_low_balance_reminder() -> None:
     await asyncio.sleep(INITIAL_DELAY_SECONDS)
 
     while True:
-        if redis_client is None:
+        if redis_mod.redis_client is None:
             logger.warning("Low balance reminder: Redis not initialized, skipping cycle")
             await asyncio.sleep(REMINDER_INTERVAL_SECONDS)
             continue
-        _redis = redis_client
+        _redis = redis_mod.redis_client
         try:
             # Determine threshold from AppConfig
             async with AsyncSessionLocal() as db:

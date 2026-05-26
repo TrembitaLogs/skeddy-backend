@@ -260,7 +260,7 @@ def patch_redis_client_for_task_tests(request):
         return
     from unittest.mock import MagicMock, patch
 
-    with patch("app.tasks.low_balance_reminder.redis_client", new=MagicMock()):
+    with patch("app.tasks.low_balance_reminder.redis_mod.redis_client", new=MagicMock()):
         yield
 
 

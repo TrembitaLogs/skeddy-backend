@@ -20,10 +20,10 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.credit_transaction import TransactionType
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
-from app.redis import redis_client
 from app.services.credit_service import add_credits
 
 logger = logging.getLogger(__name__)
@@ -171,13 +171,13 @@ async def run_purchase_recovery() -> None:
                     "Purchase recovery: processing %d CONSUMED order(s)",
                     len(order_ids),
                 )
-                if redis_client is None:
+                if redis_mod.redis_client is None:
                     logger.warning("Purchase recovery: Redis not initialized, skipping")
                 else:
                     for order_id in order_ids:
                         try:
                             async with AsyncSessionLocal() as db:
-                                await recover_order(order_id, db, redis_client)
+                                await recover_order(order_id, db, redis_mod.redis_client)
                         except (OperationalError, OSError, ValueError):
                             logger.exception("Purchase recovery error for order %s", order_id)
 
