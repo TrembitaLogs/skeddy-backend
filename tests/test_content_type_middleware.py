@@ -1,6 +1,28 @@
 """Isolated tests for ContentTypeMiddleware."""
 
 import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.main import app
+
+
+@pytest.mark.asyncio
+async def test_invalid_content_type_returns_unified_error_format():
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/api/v1/auth/login",
+            headers={"Content-Type": "text/plain"},
+            content="not-json",
+        )
+
+    assert response.status_code == 415
+    body = response.json()
+    assert "error" in body
+    assert body["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
+    assert "Content-Type" in body["error"]["message"]
 
 
 class TestContentTypeMiddlewareRejectsInvalidContentType:
@@ -14,7 +36,10 @@ class TestContentTypeMiddlewareRejectsInvalidContentType:
             headers={"Content-Type": "text/plain"},
         )
         assert resp.status_code == 415
-        assert "application/json" in resp.json()["detail"]
+        body = resp.json()
+        assert "error" in body
+        assert body["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
+        assert "Content-Type" in body["error"]["message"]
 
     @pytest.mark.asyncio
     async def test_put_without_json_content_type_returns_415(self, app_client):

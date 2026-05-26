@@ -44,6 +44,7 @@ ERROR_MESSAGES: dict[str, str] = {
     # Validation
     "INVALID_TIMEZONE": "Invalid IANA timezone identifier",
     "VALIDATION_ERROR": "Invalid request data",
+    "UNSUPPORTED_MEDIA_TYPE": "Content-Type must be application/json",
     # Resource
     "NO_PAIRED_DEVICE": "No paired device found",
     "EMAIL_NOT_VERIFIED": "Please verify your email to start searching",
