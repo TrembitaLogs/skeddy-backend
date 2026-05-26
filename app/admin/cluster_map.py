@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 async def _fetch_cluster_data() -> dict:
     """Build the cluster visualization payload from Redis and DB."""
+    if redis_client is None:
+        raise RuntimeError("Redis not initialized")
     redis = redis_client
 
     async with AsyncSessionLocal() as db:

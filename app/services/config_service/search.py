@@ -2,6 +2,7 @@
 
 import json
 import logging
+from typing import cast
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -100,7 +101,7 @@ async def get_search_interval_config(
         )
         mem_value = _memory_cache.get(CACHE_KEY_INTERVAL)
         if mem_value is not None:
-            return mem_value  # type: ignore[no-any-return]
+            return cast(tuple[int, list[float]], mem_value)
 
     # 2. Try DB — fetch both keys in one query
     result = await db.execute(

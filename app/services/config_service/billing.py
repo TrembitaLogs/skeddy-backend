@@ -2,6 +2,7 @@
 
 import json
 import logging
+from typing import cast
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -107,7 +108,7 @@ async def get_credit_products(db: AsyncSession, redis: Redis) -> CreditProductsC
         )
         mem_value = _memory_cache.get(CACHE_KEY_CREDIT_PRODUCTS)
         if mem_value is not None:
-            return mem_value  # type: ignore[no-any-return]
+            return cast(CreditProductsConfig, mem_value)
 
     # 2. Try DB (only when Redis miss)
     if raw_json is None:
@@ -161,7 +162,7 @@ async def get_ride_credit_tiers(db: AsyncSession, redis: Redis) -> RideCreditTie
         )
         mem_value = _memory_cache.get(CACHE_KEY_RIDE_CREDIT_TIERS)
         if mem_value is not None:
-            return mem_value  # type: ignore[no-any-return]
+            return cast(RideCreditTiersConfig, mem_value)
 
     # 2. Try DB (only when Redis miss)
     if raw_json is None:

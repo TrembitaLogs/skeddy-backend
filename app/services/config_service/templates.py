@@ -2,6 +2,7 @@
 
 import json
 import logging
+from typing import cast
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -86,7 +87,7 @@ async def get_push_templates(db: AsyncSession, redis: Redis) -> PushNotification
         )
         mem_value = _memory_cache.get(CACHE_KEY_PUSH_TEMPLATES)
         if mem_value is not None:
-            return mem_value  # type: ignore[no-any-return]
+            return cast(PushNotificationTemplatesConfig, mem_value)
 
     # 2. Try DB (only when Redis miss)
     if raw_json is None:
@@ -151,7 +152,7 @@ async def get_email_templates(
         logger.warning("Redis unavailable when reading %s", CACHE_KEY_EMAIL_TEMPLATES)
         mem_value = _memory_cache.get(CACHE_KEY_EMAIL_TEMPLATES)
         if mem_value is not None:
-            return mem_value  # type: ignore[no-any-return]
+            return cast(dict[str, dict[str, dict[str, str]]], mem_value)
 
     # 2. Try DB
     if raw_json is None:

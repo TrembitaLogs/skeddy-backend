@@ -149,8 +149,11 @@ async def health_check(x_admin_secret: str = Header("", alias="X-Admin-Secret"))
         logger.warning("Health check: PostgreSQL unavailable", exc_info=True)
 
     try:
-        await redis_mod.redis_client.ping()  # type: ignore[misc]
-        redis_ok = True
+        if redis_mod.redis_client is not None:
+            await redis_mod.redis_client.ping()  # type: ignore[misc]
+            redis_ok = True
+        else:
+            logger.warning("Health check: Redis not initialized")
     except (RedisError, OSError):
         logger.warning("Health check: Redis unavailable", exc_info=True)
 

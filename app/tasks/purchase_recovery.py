@@ -11,10 +11,12 @@ rowcount check as the purchase endpoint to prevent double crediting.
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -91,19 +93,22 @@ async def recover_order(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
         return False
 
     # Atomic claim: CONSUMED -> VERIFIED (prevents double crediting)
-    claim = await db.execute(
-        update(PurchaseOrder)
-        .where(
-            PurchaseOrder.id == order_id,
-            PurchaseOrder.status == PurchaseStatus.CONSUMED.value,
-        )
-        .values(
-            status=PurchaseStatus.VERIFIED.value,
-            verified_at=func.now(),
-        )
+    claim = cast(
+        CursorResult[tuple[()]],
+        await db.execute(
+            update(PurchaseOrder)
+            .where(
+                PurchaseOrder.id == order_id,
+                PurchaseOrder.status == PurchaseStatus.CONSUMED.value,
+            )
+            .values(
+                status=PurchaseStatus.VERIFIED.value,
+                verified_at=func.now(),
+            )
+        ),
     )
 
-    if claim.rowcount == 0:  # type: ignore[attr-defined]
+    if claim.rowcount == 0:
         # Another process (client retry) already finalized — treat as success
         logger.info(
             "PURCHASE_RECOVERED (by other process): order_id=%s, user_id=%s",
@@ -166,12 +171,15 @@ async def run_purchase_recovery() -> None:
                     "Purchase recovery: processing %d CONSUMED order(s)",
                     len(order_ids),
                 )
-                for order_id in order_ids:
-                    try:
-                        async with AsyncSessionLocal() as db:
-                            await recover_order(order_id, db, redis_client)
-                    except (OperationalError, OSError, ValueError):
-                        logger.exception("Purchase recovery error for order %s", order_id)
+                if redis_client is None:
+                    logger.warning("Purchase recovery: Redis not initialized, skipping")
+                else:
+                    for order_id in order_ids:
+                        try:
+                            async with AsyncSessionLocal() as db:
+                                await recover_order(order_id, db, redis_client)
+                        except (OperationalError, OSError, ValueError):
+                            logger.exception("Purchase recovery error for order %s", order_id)
 
             # Phase 2: Log stuck orders (> 24 hours old)
             async with AsyncSessionLocal() as db:

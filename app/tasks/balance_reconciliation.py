@@ -287,8 +287,13 @@ async def run_balance_reconciliation() -> None:
     await asyncio.sleep(INITIAL_DELAY_SECONDS)
 
     while True:
+        if redis_client is None:
+            logger.warning("Balance reconciliation: Redis not initialized, skipping cycle")
+            await asyncio.sleep(RECONCILIATION_INTERVAL_SECONDS)
+            continue
+        _redis = redis_client
         try:
-            force_full = await needs_full_run(redis_client)
+            force_full = await needs_full_run(_redis)
             if force_full:
                 logger.info("Balance reconciliation: performing full run")
 
@@ -311,7 +316,7 @@ async def run_balance_reconciliation() -> None:
                         try:
                             async with AsyncSessionLocal() as db:
                                 matched = await reconcile_user_balance(
-                                    user_id, force_full, db, redis_client
+                                    user_id, force_full, db, _redis
                                 )
                                 if not matched:
                                     mismatch_count += 1
@@ -333,7 +338,7 @@ async def run_balance_reconciliation() -> None:
                 )
 
             if force_full:
-                await mark_full_run(redis_client)
+                await mark_full_run(_redis)
 
         except (OperationalError, RedisError, OSError):
             logger.exception("Balance reconciliation task error")

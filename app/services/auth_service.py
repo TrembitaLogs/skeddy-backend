@@ -5,6 +5,7 @@ import secrets
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 import bcrypt
@@ -13,6 +14,7 @@ from fastapi import HTTPException
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import delete, select
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -193,9 +195,12 @@ async def delete_refresh_token(db: AsyncSession, token_hash: str) -> None:
 
 async def delete_user_refresh_tokens(db: AsyncSession, user_id: UUID) -> int:
     """Delete all refresh tokens for a user. Returns the number of deleted tokens."""
-    result = await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
+    result = cast(
+        CursorResult[tuple[()]],
+        await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id)),
+    )
     await db.commit()
-    return result.rowcount  # type: ignore[no-any-return, attr-defined]
+    return result.rowcount
 
 
 async def store_reset_code(redis: Redis, email: str, code: str) -> None:

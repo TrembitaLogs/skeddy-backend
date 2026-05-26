@@ -1,9 +1,12 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from typing import cast
 
 from sqlalchemy import delete
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import AsyncSessionLocal
 from app.models.paired_device import PairedDevice
@@ -15,19 +18,19 @@ logger = logging.getLogger(__name__)
 CLEANUP_INTERVAL_SECONDS = 86400
 
 
-async def delete_expired_refresh_tokens(db) -> int:
+async def delete_expired_refresh_tokens(db: AsyncSession) -> int:
     """Delete all refresh tokens whose expires_at is in the past.
 
     Returns the number of deleted rows.
     """
     now_utc = datetime.now(UTC)
     stmt = delete(RefreshToken).where(RefreshToken.expires_at < now_utc)
-    result = await db.execute(stmt)
+    result = cast(CursorResult[tuple[()]], await db.execute(stmt))
     await db.commit()
-    return result.rowcount  # type: ignore[no-any-return]
+    return result.rowcount
 
 
-async def delete_expired_device_tokens(db) -> int:
+async def delete_expired_device_tokens(db: AsyncSession) -> int:
     """Delete all paired devices whose expires_at is in the past.
 
     Returns the number of deleted rows.
@@ -37,9 +40,9 @@ async def delete_expired_device_tokens(db) -> int:
         PairedDevice.expires_at.isnot(None),
         PairedDevice.expires_at < now_utc,
     )
-    result = await db.execute(stmt)
+    result = cast(CursorResult[tuple[()]], await db.execute(stmt))
     await db.commit()
-    return result.rowcount  # type: ignore[no-any-return]
+    return result.rowcount
 
 
 async def cleanup_expired_tokens() -> None:

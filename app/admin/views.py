@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, ClassVar
 
 from markupsafe import Markup
+from pydantic import BaseModel
 from redis.exceptions import RedisError
 from sqladmin import ModelView
 from starlette.requests import Request
@@ -44,10 +45,10 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("audit.admin")
 
 # AppConfig keys that store JSON and require Pydantic validation on save.
-_JSON_VALIDATORS: dict[str, type] = {}
+_JSON_VALIDATORS: dict[str, type[BaseModel]] = {}
 
 
-def _get_json_validators() -> dict[str, type]:
+def _get_json_validators() -> dict[str, type[BaseModel]]:
     """Lazy-load Pydantic validators to avoid circular imports."""
     if not _JSON_VALIDATORS:
         from app.schemas.billing_config import (
@@ -101,7 +102,7 @@ class AppConfigAdmin(ModelView, model=AppConfig):
             raise ValueError(f"Invalid JSON for '{model.key}': {exc}") from exc
 
         try:
-            schema_cls.model_validate(parsed)  # type: ignore[attr-defined]
+            schema_cls.model_validate(parsed)
         except (ValueError, TypeError) as exc:
             raise ValueError(f"Validation failed for '{model.key}': {exc}") from exc
 
@@ -120,7 +121,8 @@ class AppConfigAdmin(ModelView, model=AppConfig):
         from app.services.config_service import invalidate_config
 
         try:
-            await invalidate_config(model.key, redis_client)
+            if redis_client is not None:
+                await invalidate_config(model.key, redis_client)
         except (RedisError, OSError):
             logger.warning("Cache invalidation failed for key %s", model.key, exc_info=True)
 

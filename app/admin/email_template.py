@@ -66,6 +66,7 @@ class EmailTemplateAdmin(ModelView, model=EmailTemplate):
         from app.services.config_service import invalidate_email_templates
 
         try:
-            await invalidate_email_templates(redis_client)
+            if redis_client is not None:
+                await invalidate_email_templates(redis_client)
         except (RedisError, OSError):
             logger.warning("Cache invalidation failed for email templates", exc_info=True)

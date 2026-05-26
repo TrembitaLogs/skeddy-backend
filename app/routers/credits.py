@@ -2,12 +2,14 @@
 
 import logging
 from dataclasses import dataclass
+from typing import cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from googleapiclient.errors import HttpError
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,19 +116,22 @@ async def _finalize_purchase(
 
     try:
         async with db.begin_nested():
-            claim = await db.execute(
-                update(PurchaseOrder)
-                .where(
-                    PurchaseOrder.id == order_id,
-                    PurchaseOrder.status == PurchaseStatus.CONSUMED.value,
-                )
-                .values(
-                    status=PurchaseStatus.VERIFIED.value,
-                    verified_at=func.now(),
-                )
+            claim = cast(
+                CursorResult[tuple[()]],
+                await db.execute(
+                    update(PurchaseOrder)
+                    .where(
+                        PurchaseOrder.id == order_id,
+                        PurchaseOrder.status == PurchaseStatus.CONSUMED.value,
+                    )
+                    .values(
+                        status=PurchaseStatus.VERIFIED.value,
+                        verified_at=func.now(),
+                    )
+                ),
             )
 
-            if claim.rowcount == 0:  # type: ignore[attr-defined]
+            if claim.rowcount == 0:
                 raise IntegrityError("Optimistic lock failed", params=None, orig=Exception())
     except IntegrityError:
         # Savepoint rolled back — verify actual order state

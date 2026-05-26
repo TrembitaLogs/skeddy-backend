@@ -130,7 +130,12 @@ class CreditBalanceAdmin(ModelView, model=CreditBalance):
                 if error is None and not form_description:
                     error = "Description is required for audit trail."
 
+                if error is None and redis_client is None:
+                    error = "Redis is not available — cannot adjust balance."
+
                 if error is None:
+                    _redis = redis_client
+                    assert _redis is not None  # checked above
                     try:
                         new_balance = await add_credits(
                             user_id=user_id,
@@ -138,7 +143,7 @@ class CreditBalanceAdmin(ModelView, model=CreditBalance):
                             tx_type=TransactionType.ADMIN_ADJUSTMENT,
                             reference_id=None,
                             db=session,
-                            redis=redis_client,
+                            redis=_redis,
                             description=form_description,
                         )
                         success = f"Balance adjusted by {amount:+d}. New balance: {new_balance}."

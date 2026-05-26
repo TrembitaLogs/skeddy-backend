@@ -110,10 +110,15 @@ async def run_low_balance_reminder() -> None:
     await asyncio.sleep(INITIAL_DELAY_SECONDS)
 
     while True:
+        if redis_client is None:
+            logger.warning("Low balance reminder: Redis not initialized, skipping cycle")
+            await asyncio.sleep(REMINDER_INTERVAL_SECONDS)
+            continue
+        _redis = redis_client
         try:
             # Determine threshold from AppConfig
             async with AsyncSessionLocal() as db:
-                threshold = await get_max_ride_credits(db, redis_client)
+                threshold = await get_max_ride_credits(db, _redis)
 
             # Fetch all eligible users
             async with AsyncSessionLocal() as db:
@@ -139,7 +144,7 @@ async def run_low_balance_reminder() -> None:
                                     balance,
                                     threshold,
                                     db,
-                                    redis_client,
+                                    _redis,
                                 )
                             if sent:
                                 sent_count += 1
