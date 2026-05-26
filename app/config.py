@@ -64,6 +64,8 @@ class Settings(BaseSettings):
 
     # Sentry
     SENTRY_DSN: str = ""
+    # 0.0 disables performance tracing; raise to 0.05-0.2 in prod
+    SENTRY_TRACES_SAMPLE_RATE: float = 0.0
 
     # App settings
     DEFAULT_SEARCH_INTERVAL_SECONDS: int = 30

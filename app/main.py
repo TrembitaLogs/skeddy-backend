@@ -46,11 +46,24 @@ from app.utils.task_supervisor import supervise
 
 setup_logging(debug=settings.DEBUG)
 
-if settings.SENTRY_DSN:
+
+def init_sentry() -> bool:
+    """Initialize Sentry SDK if SENTRY_DSN is set. Returns True iff initialized."""
+    if not settings.SENTRY_DSN:
+        return False
+    release = settings.APP_VERSION if settings.APP_VERSION != "dev" else None
     sentry_sdk.init(
         dsn=settings.SENTRY_DSN,
+        environment=settings.ENVIRONMENT,
+        release=release,
+        traces_sample_rate=settings.SENTRY_TRACES_SAMPLE_RATE,
+        send_default_pii=False,
         integrations=[FastApiIntegration()],
     )
+    return True
+
+
+init_sentry()
 
 logger = logging.getLogger(__name__)
 
