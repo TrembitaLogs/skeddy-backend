@@ -4,7 +4,7 @@ import logging
 from contextlib import asynccontextmanager
 
 import sentry_sdk
-from fastapi import APIRouter, Depends, FastAPI, Header
+from fastapi import APIRouter, Depends, FastAPI, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from redis.exceptions import RedisError
 from sentry_sdk.integrations.fastapi import FastApiIntegration
@@ -16,6 +16,7 @@ import app.redis as redis_mod
 from app.admin import setup_admin
 from app.config import settings
 from app.database import AsyncSessionLocal
+from app.middleware.body_size import RequestBodySizeMiddleware
 from app.middleware.content_type import ContentTypeMiddleware
 from app.middleware.csrf import CSRFMiddleware
 from app.middleware.error_handler import register_exception_handlers
@@ -140,17 +141,23 @@ app.add_middleware(
     secret_key=settings.ADMIN_SECRET_KEY,
     https_only=settings.ENVIRONMENT != "dev",
     same_site="lax",
-    max_age=3600,
+    max_age=8 * 60 * 60,
 )
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(ContentTypeMiddleware)
+app.add_middleware(RequestBodySizeMiddleware)
 app.add_middleware(RequestIdMiddleware)
 
 setup_rate_limiter(app)
 
 
 @app.get("/health")
-async def health_check(x_admin_secret: str = Header("", alias="X-Admin-Secret")):
+@limiter.limit("30/minute")
+async def health_check(
+    request: Request,
+    response: Response,
+    x_admin_secret: str = Header("", alias="X-Admin-Secret"),
+):
     postgres_ok = False
     redis_ok = False
 

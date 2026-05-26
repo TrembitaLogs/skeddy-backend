@@ -12,25 +12,10 @@ from app.config import settings
 from app.models.accept_failure import AcceptFailure
 from app.models.paired_device import PairedDevice
 from app.models.user import User
-from app.services.auth_service import verify_password
+from app.services.auth_service import get_dummy_hash, verify_password
 from app.services.ping_service import validate_timezone
 
 logger = logging.getLogger(__name__)
-
-# Pre-computed bcrypt hash for timing-safe login verification.
-# When user is not found, we still run bcrypt.checkpw against this
-# dummy hash to prevent email enumeration via response time differences.
-_DUMMY_HASH: str | None = None
-
-
-def _get_dummy_hash() -> str:
-    """Lazy-init the dummy hash to avoid import-time bcrypt call."""
-    global _DUMMY_HASH
-    if _DUMMY_HASH is None:
-        from app.services.auth_service import hash_password
-
-        _DUMMY_HASH = hash_password("timing-safe-dummy")
-    return _DUMMY_HASH
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +101,7 @@ async def search_login(
     user = result.scalar_one_or_none()
 
     # Always run bcrypt verify to prevent timing-based email enumeration
-    password_valid = verify_password(password, user.password_hash if user else _get_dummy_hash())
+    password_valid = verify_password(password, user.password_hash if user else get_dummy_hash())
     if not user or not password_valid:
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 

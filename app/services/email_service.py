@@ -113,6 +113,7 @@ async def _send_email(to_email: str, subject: str, body: str, log_label: str) ->
             username=settings.EMAIL_USER,
             password=settings.EMAIL_PASSWORD,
             start_tls=True,
+            timeout=10,
         )
         logger.info("%s sent to %s", log_label, to_email)
     except aiosmtplib.SMTPException:

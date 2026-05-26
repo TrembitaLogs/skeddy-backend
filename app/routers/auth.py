@@ -49,6 +49,7 @@ from app.services.auth_service import (
     delete_reset_code,
     delete_user_refresh_tokens,
     delete_verify_code,
+    get_dummy_hash,
     get_user_by_phone,
     hash_password,
     hash_refresh_token,
@@ -79,11 +80,6 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 # NOTE: `request: Request` and `response: Response` parameters appear in every endpoint
 # because slowapi's @limiter.limit() decorator requires `request` for key extraction
 # and `response` for injecting rate-limit headers (X-RateLimit-*, Retry-After).
-
-# Pre-computed bcrypt hash for timing-safe login verification.
-# When user is not found, we still run bcrypt.checkpw against this
-# dummy hash to prevent email enumeration via response time differences.
-_DUMMY_HASH = hash_password("timing-safe-dummy")
 
 
 @router.post("/register", response_model=AuthResponse, status_code=201)
@@ -170,7 +166,9 @@ async def login(
     user = result.scalar_one_or_none()
 
     # Always run bcrypt verify to prevent timing-based email enumeration
-    password_valid = verify_password(body.password, user.password_hash if user else _DUMMY_HASH)
+    password_valid = verify_password(
+        body.password, user.password_hash if user else get_dummy_hash()
+    )
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
     if not user or not password_valid:
