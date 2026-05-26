@@ -43,6 +43,15 @@ jobs:
       - name: Mypy
         run: uv run mypy app/
 
+      - name: Type ignore budget
+        run: |
+          count=$(grep -rn "# type: ignore" app/ | wc -l | tr -d ' ')
+          echo "Current type: ignore count: $count"
+          if [ "$count" -gt 15 ]; then
+            echo "Too many type: ignore directives (got $count, limit 15)"
+            exit 1
+          fi
+
   dependency-audit:
     runs-on: ubuntu-latest
     steps:

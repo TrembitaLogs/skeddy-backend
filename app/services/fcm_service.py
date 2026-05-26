@@ -1,6 +1,6 @@
 import asyncio
-import json
 import logging
+from typing import Any
 from uuid import UUID
 
 import firebase_admin
@@ -21,8 +21,20 @@ from app.schemas.fcm import (
     create_search_update_required_payload,
 )
 from app.services.config_service import get_push_templates
+from app.utils.service_account import load_service_account_credentials
 
 logger = logging.getLogger(__name__)
+
+
+def _load_firebase_credentials(path: str | None, json_blob: str | None) -> dict[str, Any]:
+    """Load Firebase service account credentials. See load_service_account_credentials."""
+    return load_service_account_credentials(
+        label="Firebase",
+        path=path,
+        json_blob=json_blob,
+        env_path_var="FIREBASE_CREDENTIALS_PATH",
+        env_json_var="FIREBASE_CREDENTIALS_JSON",
+    )
 
 
 def initialize_firebase() -> None:
@@ -39,18 +51,12 @@ def initialize_firebase() -> None:
         logger.debug("Firebase already initialized, skipping")
         return
 
-    if settings.FIREBASE_CREDENTIALS_PATH:
-        cred = credentials.Certificate(settings.FIREBASE_CREDENTIALS_PATH)
-        logger.info("Firebase initialized with credentials file")
-    elif settings.FIREBASE_CREDENTIALS_JSON:
-        cred_dict = json.loads(settings.FIREBASE_CREDENTIALS_JSON)
-        cred = credentials.Certificate(cred_dict)
-        logger.info("Firebase initialized with JSON credentials")
-    else:
-        raise ValueError(
-            "Firebase credentials not configured. "
-            "Set FIREBASE_CREDENTIALS_PATH or FIREBASE_CREDENTIALS_JSON."
-        )
+    cred_data = _load_firebase_credentials(
+        path=settings.FIREBASE_CREDENTIALS_PATH,
+        json_blob=settings.FIREBASE_CREDENTIALS_JSON,
+    )
+    cred = credentials.Certificate(cred_data)
+    logger.info("Firebase initialized with credentials")
 
     firebase_admin.initialize_app(cred)
 
@@ -105,13 +111,18 @@ async def send_push(
     try:
         from app.redis import redis_client
 
-        templates = await get_push_templates(db, redis_client)
-        template = templates.get_template(notification_type, language)
-        if template:
-            string_data["title"] = template.title.format_map(
-                {k: v for k, v in string_data.items()}
-            )
-            string_data["body"] = template.body.format_map({k: v for k, v in string_data.items()})
+        if redis_client is None:
+            logger.debug("Redis not initialized — skipping push template resolution")
+        else:
+            templates = await get_push_templates(db, redis_client)
+            template = templates.get_template(notification_type, language)
+            if template:
+                string_data["title"] = template.title.format_map(
+                    {k: v for k, v in string_data.items()}
+                )
+                string_data["body"] = template.body.format_map(
+                    {k: v for k, v in string_data.items()}
+                )
     except (RedisError, OperationalError, KeyError, ValueError):
         logger.warning("Failed to resolve push template for %s", notification_type, exc_info=True)
 

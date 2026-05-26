@@ -157,7 +157,7 @@ async def charge_credits(
             device_id = device_result.scalar_one_or_none()
             if device_id:
                 await remove_device_from_cluster(device_id, redis)
-        except Exception:
+        except Exception:  # broad: best-effort — cluster removal must not abort a charge
             logger.warning(
                 "Failed to remove device from cluster after balance depletion for user %s",
                 user_id,

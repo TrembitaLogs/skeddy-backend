@@ -1,10 +1,12 @@
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy import update as sa_update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -152,9 +154,9 @@ async def process_expired_verifications(
                         verified_at=now,
                     )
                 )
-                update_result = await db.execute(stmt)
+                update_result = cast(CursorResult[tuple[()]], await db.execute(stmt))
 
-                if update_result.rowcount == 0:  # type: ignore[attr-defined]
+                if update_result.rowcount == 0:
                     # Another process already handled this ride -- skip.
                     logger.debug(
                         "Ride %s already processed by another handler",
@@ -280,7 +282,8 @@ async def build_verify_rides(
         threshold = timedelta(seconds=cycle_duration_s * SAFETY_MULTIPLIER)
 
         for ride in pending_rides:
-            time_until_deadline = ride.verification_deadline - now  # type: ignore[operator]
+            assert ride.verification_deadline is not None  # guaranteed by WHERE clause above
+            time_until_deadline = ride.verification_deadline - now
             if time_until_deadline <= threshold:
                 included.append(ride)
     else:

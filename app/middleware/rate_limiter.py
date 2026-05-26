@@ -133,7 +133,7 @@ class ResilientLimiter(Limiter):
 
 limiter: ResilientLimiter = ResilientLimiter(
     key_func=get_remote_address,
-    storage_uri=settings.REDIS_URL,
+    storage_uri=settings.redis_dsn,
     headers_enabled=True,
 )
 
@@ -174,7 +174,7 @@ def get_user_key(request: Request) -> str:
     return get_remote_address(request)
 
 
-async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+async def rate_limit_exceeded_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle RateLimitExceeded with unified JSON error format and rate limit headers."""
     response = JSONResponse(
         status_code=429,
@@ -194,9 +194,7 @@ async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) 
     return response
 
 
-async def fallback_rate_limit_handler(
-    request: Request, exc: _FallbackRateLimitError
-) -> JSONResponse:
+async def fallback_rate_limit_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle in-memory fallback rate limit exceeded with the same format."""
     return JSONResponse(
         status_code=429,
@@ -212,6 +210,6 @@ async def fallback_rate_limit_handler(
 def setup_rate_limiter(app: FastAPI) -> None:
     """Register rate limiter on the FastAPI app."""
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)  # type: ignore[arg-type]
-    app.add_exception_handler(_FallbackRateLimitError, fallback_rate_limit_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+    app.add_exception_handler(_FallbackRateLimitError, fallback_rate_limit_handler)
     app.add_middleware(SlowAPIMiddleware)

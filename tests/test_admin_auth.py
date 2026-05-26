@@ -2,6 +2,7 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import bcrypt
 import pytest
 
 from app.admin.auth import AdminAuth
@@ -175,3 +176,32 @@ class TestAdminAuthAuthenticate:
         result = await auth_backend.authenticate(mock_request)
 
         assert result is False
+
+
+def test_admin_password_loaded_correctly_from_env(monkeypatch):
+    """Regression: .env stores bcrypt hash with literal `$2b$` prefix.
+
+    Verify pydantic-settings does NOT interpolate `$$` and that admin
+    auth actually works with the value as-stored in .env.
+    """
+    raw_hash = bcrypt.hashpw(b"test-password", bcrypt.gensalt(rounds=4)).decode()
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/testdb")
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-that-is-long-enough-for-tests")
+    monkeypatch.setenv("ADMIN_PASSWORD", raw_hash)
+
+    from app.config import Settings
+
+    s = Settings(_env_file=None)
+
+    assert raw_hash == s.ADMIN_PASSWORD, (
+        f"pydantic-settings mangled the hash: got {s.ADMIN_PASSWORD!r}, expected {raw_hash!r}"
+    )
+    assert s.ADMIN_PASSWORD.startswith("$2b$"), (
+        f"Hash does not start with '$2b$' — got {s.ADMIN_PASSWORD[:10]!r}. "
+        "Check if '$$' in .env is being preserved literally instead of collapsed to '$'."
+    )
+    assert bcrypt.checkpw(b"test-password", s.ADMIN_PASSWORD.encode()), (
+        "bcrypt.checkpw failed — the loaded ADMIN_PASSWORD value cannot verify the password."
+    )

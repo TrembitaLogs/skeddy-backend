@@ -47,10 +47,12 @@ scripts/update-local.sh
 .taskmaster/
 .mcp.json
 CLAUDE.md
-docs/
+docs/superpowers/
+docs/security-code-quality-report.md
 
 # Firebase credentials
 firebase-credentials.json
+secrets/
 
 # SSL/TLS certificates and private keys
 certbot/conf/live/

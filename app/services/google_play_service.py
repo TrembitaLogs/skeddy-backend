@@ -1,17 +1,29 @@
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from app.config import settings
+from app.utils.service_account import load_service_account_credentials
 
 logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/androidpublisher"]
+
+
+def _load_google_play_credentials(path: str | None, json_blob: str | None) -> dict[str, Any]:
+    """Load Google Play service account credentials. See load_service_account_credentials."""
+    return load_service_account_credentials(
+        label="Google Play",
+        path=path,
+        json_blob=json_blob,
+        env_path_var="GOOGLE_PLAY_CREDENTIALS_PATH",
+        env_json_var="GOOGLE_PLAY_CREDENTIALS_JSON",
+    )
 
 
 class GooglePlayVerificationError(Exception):
@@ -48,22 +60,24 @@ class GooglePlayService:
     """
 
     def __init__(self) -> None:
-        if settings.GOOGLE_PLAY_CREDENTIALS_PATH:
-            credentials = service_account.Credentials.from_service_account_file(
-                settings.GOOGLE_PLAY_CREDENTIALS_PATH, scopes=SCOPES
+        try:
+            cred_data = _load_google_play_credentials(
+                path=settings.GOOGLE_PLAY_CREDENTIALS_PATH,
+                json_blob=settings.GOOGLE_PLAY_CREDENTIALS_JSON,
             )
-            logger.info("Google Play API initialized with credentials file")
-        elif settings.GOOGLE_PLAY_CREDENTIALS_JSON:
-            info = json.loads(settings.GOOGLE_PLAY_CREDENTIALS_JSON)
-            credentials = service_account.Credentials.from_service_account_info(
-                info, scopes=SCOPES
-            )
-            logger.info("Google Play API initialized with JSON credentials")
-        else:
+        except (ValueError, FileNotFoundError) as e:
             raise ValueError(
                 "Google Play credentials not configured. "
                 "Set GOOGLE_PLAY_CREDENTIALS_PATH or GOOGLE_PLAY_CREDENTIALS_JSON."
-            )
+            ) from e
+
+        credentials = service_account.Credentials.from_service_account_info(
+            cred_data, scopes=SCOPES
+        )
+        if settings.GOOGLE_PLAY_CREDENTIALS_PATH:
+            logger.info("Google Play API initialized with credentials file")
+        else:
+            logger.info("Google Play API initialized with JSON credentials")
 
         if not settings.GOOGLE_PLAY_PACKAGE_NAME:
             raise ValueError("GOOGLE_PLAY_PACKAGE_NAME is required for Google Play API.")

@@ -1,9 +1,12 @@
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 from sqlalchemy import delete, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import AsyncSessionLocal
 from app.models.accept_failure import AcceptFailure
@@ -25,7 +28,7 @@ RETENTION_WEEKS = 8
 BATCH_SIZE = 1000
 
 
-async def clear_ride_reference_ids(db, cutoff: datetime) -> int:
+async def clear_ride_reference_ids(db: AsyncSession, cutoff: datetime) -> int:
     """Set reference_id to NULL in credit_transactions for rides about to be deleted.
 
     Must be called before delete_old_rides to prevent orphaned references.
@@ -37,12 +40,12 @@ async def clear_ride_reference_ids(db, cutoff: datetime) -> int:
         .where(CreditTransaction.reference_id.in_(select(Ride.id).where(Ride.created_at < cutoff)))
         .values(reference_id=None)
     )
-    result = await db.execute(stmt)
+    result = cast(CursorResult[tuple[()]], await db.execute(stmt))
     await db.commit()
-    return result.rowcount  # type: ignore[no-any-return]
+    return result.rowcount
 
 
-async def delete_old_rides(db, cutoff: datetime) -> int:
+async def delete_old_rides(db: AsyncSession, cutoff: datetime) -> int:
     """Delete rides created before *cutoff* in batches.
 
     Returns the total number of deleted rows.
@@ -55,13 +58,13 @@ async def delete_old_rides(db, cutoff: datetime) -> int:
         if not ids:
             break
         del_stmt = delete(Ride).where(Ride.id.in_(ids))
-        del_result = await db.execute(del_stmt)
+        del_result = cast(CursorResult[tuple[()]], await db.execute(del_stmt))
         await db.commit()
         total_deleted += del_result.rowcount
     return total_deleted
 
 
-async def delete_old_accept_failures(db, cutoff: datetime) -> int:
+async def delete_old_accept_failures(db: AsyncSession, cutoff: datetime) -> int:
     """Delete accept failures reported before *cutoff* in batches.
 
     Returns the total number of deleted rows.
@@ -76,7 +79,7 @@ async def delete_old_accept_failures(db, cutoff: datetime) -> int:
         if not ids:
             break
         del_stmt = delete(AcceptFailure).where(AcceptFailure.id.in_(ids))
-        del_result = await db.execute(del_stmt)
+        del_result = cast(CursorResult[tuple[()]], await db.execute(del_stmt))
         await db.commit()
         total_deleted += del_result.rowcount
     return total_deleted

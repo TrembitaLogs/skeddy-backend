@@ -26,7 +26,12 @@ class ContentTypeMiddleware(BaseHTTPMiddleware):
             if not content_type.startswith("application/json"):
                 return JSONResponse(
                     status_code=415,
-                    content={"detail": "Content-Type must be application/json"},
+                    content={
+                        "error": {
+                            "code": "UNSUPPORTED_MEDIA_TYPE",
+                            "message": "Content-Type must be application/json",
+                        }
+                    },
                 )
 
         response: Response = await call_next(request)

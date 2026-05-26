@@ -44,6 +44,7 @@ ERROR_MESSAGES: dict[str, str] = {
     # Validation
     "INVALID_TIMEZONE": "Invalid IANA timezone identifier",
     "VALIDATION_ERROR": "Invalid request data",
+    "UNSUPPORTED_MEDIA_TYPE": "Content-Type must be application/json",
     # Resource
     "NO_PAIRED_DEVICE": "No paired device found",
     "EMAIL_NOT_VERIFIED": "Please verify your email to start searching",
@@ -79,8 +80,9 @@ def _extract_error_info(detail: Any) -> tuple[str, str]:
     return code, message
 
 
-async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+async def http_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle HTTPException with unified JSON error format."""
+    assert isinstance(exc, HTTPException)
     code, message = _extract_error_info(exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
@@ -88,10 +90,9 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
     )
 
 
-async def validation_exception_handler(
-    request: Request, exc: RequestValidationError
-) -> JSONResponse:
+async def validation_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle Pydantic RequestValidationError with unified JSON error format."""
+    assert isinstance(exc, RequestValidationError)
     details = []
     for err in exc.errors():
         details.append(
@@ -134,6 +135,6 @@ async def general_exception_handler(request: Request, exc: Exception) -> JSONRes
 
 def register_exception_handlers(app: FastAPI) -> None:
     """Register all centralized exception handlers on the FastAPI app."""
-    app.add_exception_handler(HTTPException, http_exception_handler)  # type: ignore[arg-type]
-    app.add_exception_handler(RequestValidationError, validation_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(HTTPException, http_exception_handler)
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, general_exception_handler)

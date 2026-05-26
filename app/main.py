@@ -6,8 +6,10 @@ from contextlib import asynccontextmanager
 import sentry_sdk
 from fastapi import APIRouter, Depends, FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
+from redis.exceptions import RedisError
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
 import app.redis as redis_mod
@@ -40,6 +42,7 @@ from app.tasks.low_balance_reminder import run_low_balance_reminder
 from app.tasks.purchase_recovery import run_purchase_recovery
 from app.tasks.ride_verification import run_verification_fallback
 from app.tasks.token_cleanup import cleanup_expired_tokens
+from app.utils.task_supervisor import supervise
 
 setup_logging(debug=settings.DEBUG)
 
@@ -62,28 +65,21 @@ async def lifespan(app: FastAPI):
     except (ValueError, FileNotFoundError, KeyError):
         logger.warning("Firebase not initialized — push notifications disabled")
 
-    health_task = asyncio.create_task(check_device_health())
-    token_cleanup_task = asyncio.create_task(cleanup_expired_tokens())
-    data_cleanup_task = asyncio.create_task(cleanup_old_data())
-    low_balance_task = asyncio.create_task(run_low_balance_reminder())
-    verification_task = asyncio.create_task(run_verification_fallback())
-    purchase_recovery_task = asyncio.create_task(run_purchase_recovery())
-    reconciliation_task = asyncio.create_task(run_balance_reconciliation())
-    cluster_task = asyncio.create_task(run_cluster_manager())
+    tasks = [
+        supervise(check_device_health(), name="health-check"),
+        supervise(cleanup_expired_tokens(), name="token-cleanup"),
+        supervise(cleanup_old_data(), name="data-cleanup"),
+        supervise(run_low_balance_reminder(), name="low-balance-reminder"),
+        supervise(run_verification_fallback(), name="ride-verification"),
+        supervise(run_purchase_recovery(), name="purchase-recovery"),
+        supervise(run_balance_reconciliation(), name="balance-reconciliation"),
+        supervise(run_cluster_manager(), name="cluster-manager"),
+    ]
 
     yield
 
     # Shutdown — cancel background tasks gracefully
-    for task in (
-        health_task,
-        token_cleanup_task,
-        data_cleanup_task,
-        low_balance_task,
-        verification_task,
-        purchase_recovery_task,
-        reconciliation_task,
-        cluster_task,
-    ):
+    for task in tasks:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
@@ -94,7 +90,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Skeddy API",
-    version="1.0.0",
+    version=settings.APP_VERSION,
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -149,13 +145,16 @@ async def health_check(x_admin_secret: str = Header("", alias="X-Admin-Secret"))
         async with AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
         postgres_ok = True
-    except Exception:
+    except (SQLAlchemyError, OSError):
         logger.warning("Health check: PostgreSQL unavailable", exc_info=True)
 
     try:
-        await redis_mod.redis_client.ping()  # type: ignore[misc]
-        redis_ok = True
-    except Exception:
+        if redis_mod.redis_client is not None:
+            await redis_mod.redis_client.ping()  # type: ignore[misc]
+            redis_ok = True
+        else:
+            logger.warning("Health check: Redis not initialized")
+    except (RedisError, OSError):
         logger.warning("Health check: Redis unavailable", exc_info=True)
 
     status = "ok" if postgres_ok and redis_ok else "degraded"

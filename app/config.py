@@ -1,26 +1,8 @@
 import logging
-from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import model_validator
+from pydantic import computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-
-def _get_app_version() -> str:
-    """Get app version from APP_VERSION env var or pyproject.toml."""
-    import os
-
-    env_version = os.getenv("APP_VERSION", "")
-    if env_version:
-        return env_version
-    try:
-        import tomllib
-
-        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
-        with open(pyproject, "rb") as f:
-            data = tomllib.load(f)
-        return str(data["project"]["version"])
-    except (FileNotFoundError, KeyError, OSError, ValueError):
-        return "dev"
 
 
 class Settings(BaseSettings):
@@ -33,6 +15,25 @@ class Settings(BaseSettings):
 
     # Redis
     REDIS_URL: str
+    REDIS_PASSWORD: str = ""
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def redis_dsn(self) -> str:
+        """Effective Redis URL with REDIS_PASSWORD injected if missing in URL."""
+        if not self.REDIS_PASSWORD:
+            return self.REDIS_URL
+
+        parts = urlsplit(self.REDIS_URL)
+        # Don't inject if URL already carries any credentials (username or password,
+        # even if empty) — avoids silently dropping a Redis ACL username.
+        if parts.username is not None or parts.password is not None:
+            return self.REDIS_URL
+
+        netloc = f":{self.REDIS_PASSWORD}@{parts.hostname or 'localhost'}"
+        if parts.port:
+            netloc += f":{parts.port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
     # JWT
     JWT_SECRET: str
@@ -114,8 +115,8 @@ class Settings(BaseSettings):
     # Environment identifier (dev, staging, production)
     ENVIRONMENT: str = "dev"
 
-    # App version (set via APP_VERSION env var in production, falls back to pyproject.toml)
-    APP_VERSION: str = _get_app_version()
+    # App version (set via APP_VERSION env var; Docker passes it via ARG/ENV; defaults to "dev")
+    APP_VERSION: str = "dev"
 
     @model_validator(mode="after")
     def _warn_missing_production_settings(self) -> "Settings":
@@ -138,7 +139,7 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must be at least 32 characters in production/staging")
 
         if not self.ADMIN_PASSWORD:
-            _logger.warning("ADMIN_PASSWORD is not set — admin panel login is disabled")
+            raise ValueError("ADMIN_PASSWORD must be set in production (bcrypt hash required)")
         if not self.ADMIN_SECRET_KEY or len(self.ADMIN_SECRET_KEY) < 32:
             raise ValueError(
                 "ADMIN_SECRET_KEY must be set and at least 32 characters in production/staging"

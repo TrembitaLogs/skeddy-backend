@@ -552,6 +552,23 @@ async def test_clear_cluster_keys():
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def patch_redis_client_for_task_tests(request):
+    """Patch redis_client to a non-None mock for run_cluster_manager loop tests.
+
+    run_cluster_manager now guards against redis_client being None. In unit
+    tests that call the function directly (without an HTTP client fixture), the
+    module-level redis_client is None, so we inject a sentinel.
+    """
+    if "run_cluster_manager" not in (request.node.name or ""):
+        yield
+        return
+    from unittest.mock import MagicMock
+
+    with patch("app.tasks.cluster_manager.redis_client", new=MagicMock()):
+        yield
+
+
 def _make_mock_session(config_enabled=False):
     """Create a mock async session context manager."""
     mock_db = AsyncMock()

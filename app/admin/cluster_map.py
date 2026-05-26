@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 async def _fetch_cluster_data() -> dict:
     """Build the cluster visualization payload from Redis and DB."""
+    if redis_client is None:
+        raise RuntimeError("Redis not initialized")
     redis = redis_client
 
     async with AsyncSessionLocal() as db:
@@ -189,7 +191,7 @@ class ClusterMapView(BaseView):
         try:
             data = await _fetch_cluster_data()
             return JSONResponse(content=data)
-        except Exception:
+        except Exception:  # broad: admin UI boundary — return 500 JSON instead of crashing
             logger.exception("Failed to build cluster data")
             return JSONResponse(
                 content={"error": "Failed to load cluster data"},

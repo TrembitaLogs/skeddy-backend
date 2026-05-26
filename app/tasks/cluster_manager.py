@@ -253,6 +253,11 @@ async def run_cluster_manager() -> None:
     sleep_seconds = DEFAULT_CLUSTERING_REBUILD_INTERVAL_MINUTES * 60
 
     while True:
+        if redis_client is None:
+            logger.warning("Cluster manager: Redis not initialized, skipping cycle")
+            await asyncio.sleep(sleep_seconds)
+            continue
+        _redis = redis_client
         try:
             async with AsyncSessionLocal() as db:
                 # Step 1: Read config
@@ -270,7 +275,7 @@ async def run_cluster_manager() -> None:
 
                 if not devices:
                     # No eligible devices — clear all cluster state
-                    await clear_cluster_keys(redis_client)
+                    await clear_cluster_keys(_redis)
                     await asyncio.sleep(sleep_seconds)
                     continue
 
@@ -279,13 +284,13 @@ async def run_cluster_manager() -> None:
                 clusters = await build_clusters(
                     device_dicts,
                     config["threshold_miles"],
-                    redis_client,
+                    _redis,
                 )
 
                 if not clusters:
                     logger.debug("Cluster manager: no multi-device clusters formed")
                     # No clusters — clear all cluster state
-                    await clear_cluster_keys(redis_client)
+                    await clear_cluster_keys(_redis)
                     await asyncio.sleep(sleep_seconds)
                     continue
 
@@ -295,7 +300,7 @@ async def run_cluster_manager() -> None:
                 cluster_params: dict[str, dict] = {}
 
                 # Get search interval config for dynamic interval calculation
-                interval_config = await get_search_interval_config(db, redis_client)
+                interval_config = await get_search_interval_config(db, _redis)
 
                 for cluster_id, cluster_devs in clusters.items():
                     statuses = await compute_member_statuses(
@@ -327,15 +332,13 @@ async def run_cluster_manager() -> None:
                     clusters,
                     all_device_statuses,
                     cluster_params,
-                    redis_client,
+                    _redis,
                 )
 
                 # Step 7: Remove stale keys that no longer belong to active clusters
                 current_cluster_ids = set(clusters.keys())
                 current_device_ids = {d["device_id"] for devs in clusters.values() for d in devs}
-                await cleanup_stale_cluster_keys(
-                    redis_client, current_cluster_ids, current_device_ids
-                )
+                await cleanup_stale_cluster_keys(_redis, current_cluster_ids, current_device_ids)
 
                 logger.info(
                     "Cluster manager: rebuilt %d cluster(s) from %d device(s)",

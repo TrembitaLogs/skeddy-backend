@@ -155,16 +155,17 @@ async def check_device_health() -> None:
                             if sent:
                                 device.offline_notified = True
                                 await db.commit()
-                                try:
-                                    await remove_device_from_cluster(
-                                        device.device_id, redis_client
-                                    )
-                                except Exception:
-                                    logger.warning(
-                                        "Failed to remove device %s from cluster after offline",
-                                        device.device_id,
-                                        exc_info=True,
-                                    )
+                                if redis_client is not None:
+                                    try:
+                                        await remove_device_from_cluster(
+                                            device.device_id, redis_client
+                                        )
+                                    except Exception:  # broad: background task — must not die
+                                        logger.warning(
+                                            "Failed to remove device %s from cluster after offline",
+                                            device.device_id,
+                                            exc_info=True,
+                                        )
                                 logger.info(
                                     "Device %s offline notification sent (user=%s)",
                                     device.device_id,
@@ -179,14 +180,17 @@ async def check_device_health() -> None:
                         else:
                             device.offline_notified = True
                             await db.commit()
-                            try:
-                                await remove_device_from_cluster(device.device_id, redis_client)
-                            except Exception:
-                                logger.warning(
-                                    "Failed to remove device %s from cluster after offline",
-                                    device.device_id,
-                                    exc_info=True,
-                                )
+                            if redis_client is not None:
+                                try:
+                                    await remove_device_from_cluster(
+                                        device.device_id, redis_client
+                                    )
+                                except Exception:  # broad: background task — must not die
+                                    logger.warning(
+                                        "Failed to remove device %s from cluster after offline",
+                                        device.device_id,
+                                        exc_info=True,
+                                    )
                             logger.info(
                                 "Device %s offline, no FCM token (user=%s), flagged",
                                 device.device_id,

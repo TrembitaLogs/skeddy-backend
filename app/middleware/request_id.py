@@ -2,7 +2,7 @@ import re
 import uuid
 from contextvars import ContextVar
 
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -15,7 +15,7 @@ _VALID_REQUEST_ID = re.compile(r"^[a-zA-Z0-9._:-]{1,128}$")
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next) -> Response:
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         raw_id = request.headers.get("X-Request-ID")
         if raw_id and _VALID_REQUEST_ID.match(raw_id):
             request_id = raw_id
@@ -27,7 +27,7 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
             response.headers["X-Request-ID"] = request_id
-            return response  # type: ignore[no-any-return]
+            return response
         finally:
             user_id_ctx.reset(user_token)
             request_id_ctx.reset(token)

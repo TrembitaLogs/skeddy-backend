@@ -110,6 +110,11 @@ async def run_verification_fallback() -> None:
     await asyncio.sleep(INITIAL_DELAY_SECONDS)
 
     while True:
+        if redis_client is None:
+            logger.warning("Ride verification fallback: Redis not initialized, skipping cycle")
+            await asyncio.sleep(VERIFICATION_INTERVAL_SECONDS)
+            continue
+        _redis = redis_client
         try:
             async with AsyncSessionLocal() as db:
                 user_ids = await get_users_with_expired_rides(db)
@@ -124,7 +129,7 @@ async def run_verification_fallback() -> None:
                 for user_id in user_ids:
                     try:
                         async with AsyncSessionLocal() as db:
-                            await process_user_verifications(user_id, db, redis_client)
+                            await process_user_verifications(user_id, db, _redis)
                     except (OperationalError, RedisError, firebase_exceptions.FirebaseError):
                         logger.exception(
                             "Ride verification fallback error for user %s",

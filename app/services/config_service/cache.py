@@ -1,4 +1,41 @@
-"""Cache infrastructure: keys, TTL, in-memory fallback, invalidation."""
+"""Cache infrastructure: keys, TTL, in-memory fallback, invalidation.
+
+Two-layer caching strategy
+---------------------------
+Redis is the primary cache and source of truth (TTL = 300 s / 5 min).
+The in-process ``_memory_cache`` (TTL = 600 s / 10 min) is a *fallback*
+that is consulted only when Redis raises ``RedisError`` — it keeps the
+service functional during brief Redis outages rather than hammering the DB.
+
+Normal read path (Redis available):
+  1. Try Redis — on hit, also refresh ``_memory_cache`` and return.
+  2. On Redis miss, query DB, write to both Redis and ``_memory_cache``.
+
+Degraded path (Redis unavailable):
+  1. ``RedisError`` is caught; ``_memory_cache`` is checked.
+  2. On miss, fall back to DB (memory cache is populated but Redis is skipped).
+
+Write / invalidation path:
+  ``invalidate_config`` removes the key from both Redis and ``_memory_cache``
+  atomically from the admin's perspective, so a write propagates to all
+  in-process readers within one TTL cycle at most.
+
+Multi-replica coherence note
+-----------------------------
+Because ``_memory_cache`` is in-process, each replica holds its own copy.
+If an admin updates a config value while multiple replicas are running, a
+replica whose Redis call succeeds will see the fresh value immediately (Redis
+TTL = 5 min), while a replica in Redis-fallback mode may serve a stale value
+for up to 10 minutes (``IN_MEMORY_TTL``).
+
+This is acceptable as long as:
+  * Config changes are rare administrative actions, not high-frequency writes.
+  * Up to 10 minutes of staleness on a Redis-degraded replica is tolerable.
+  * The deployment does not require sub-second consistency across replicas.
+
+If any of those conditions no longer hold, remove ``_memory_cache`` entirely
+(Redis alone is fast enough for config reads) or add Redis pub/sub invalidation.
+"""
 
 import logging
 from typing import Any

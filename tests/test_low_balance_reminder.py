@@ -247,6 +247,23 @@ async def test_process_user_still_returns_true_when_redis_set_fails(fake_redis):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def patch_redis_client_for_task_tests(request):
+    """Patch redis_client to a non-None mock for run_low_balance_reminder loop tests.
+
+    run_low_balance_reminder now guards against redis_client being None. In unit
+    tests that call the function directly (without an HTTP client fixture), the
+    module-level redis_client is None, so we inject a sentinel.
+    """
+    if "run_low_balance_reminder" not in (request.node.name or ""):
+        yield
+        return
+    from unittest.mock import MagicMock, patch
+
+    with patch("app.tasks.low_balance_reminder.redis_client", new=MagicMock()):
+        yield
+
+
 @pytest.mark.asyncio
 async def test_run_low_balance_reminder_sends_to_eligible_users():
     """Full loop: finds eligible users and sends FCM push."""
