@@ -1,27 +1,8 @@
 import logging
-from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-
-def _get_app_version() -> str:
-    """Get app version from APP_VERSION env var or pyproject.toml."""
-    import os
-
-    env_version = os.getenv("APP_VERSION", "")
-    if env_version:
-        return env_version
-    try:
-        import tomllib
-
-        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
-        with open(pyproject, "rb") as f:
-            data = tomllib.load(f)
-        return str(data["project"]["version"])
-    except (FileNotFoundError, KeyError, OSError, ValueError):
-        return "dev"
 
 
 class Settings(BaseSettings):
@@ -132,8 +113,8 @@ class Settings(BaseSettings):
     # Environment identifier (dev, staging, production)
     ENVIRONMENT: str = "dev"
 
-    # App version (set via APP_VERSION env var in production, falls back to pyproject.toml)
-    APP_VERSION: str = _get_app_version()
+    # App version (set via APP_VERSION env var; Docker passes it via ARG/ENV; defaults to "dev")
+    APP_VERSION: str = "dev"
 
     @model_validator(mode="after")
     def _warn_missing_production_settings(self) -> "Settings":

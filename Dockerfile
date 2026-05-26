@@ -26,8 +26,10 @@ RUN groupadd --system --gid 999 nonroot \
 
 COPY --from=builder --chown=nonroot:nonroot /app /app
 
+ARG APP_VERSION=dev
 ENV PATH="/app/.venv/bin:$PATH" \
-    WEB_CONCURRENCY=2
+    WEB_CONCURRENCY=2 \
+    APP_VERSION=${APP_VERSION}
 
 USER nonroot
 WORKDIR /app
