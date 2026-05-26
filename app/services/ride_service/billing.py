@@ -63,7 +63,7 @@ async def create_ride_with_charge(
     if device_id:
         try:
             await penalize_device_in_cluster(device_id, redis)
-        except Exception:
+        except Exception:  # broad: best-effort — cluster penalty must not abort ride creation
             logger.warning(
                 "Failed to penalize device %s in cluster after ride creation",
                 device_id,

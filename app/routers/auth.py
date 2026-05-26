@@ -322,7 +322,7 @@ async def verify_email(
                     db=db,
                     redis=redis,
                 )
-            except Exception:
+            except Exception:  # broad: robustness boundary — welcome email must never break auth
                 logger.warning(
                     "Failed to send welcome email to user %s",
                     current_user.id,
