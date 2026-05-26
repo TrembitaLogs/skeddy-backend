@@ -40,6 +40,7 @@ from app.tasks.low_balance_reminder import run_low_balance_reminder
 from app.tasks.purchase_recovery import run_purchase_recovery
 from app.tasks.ride_verification import run_verification_fallback
 from app.tasks.token_cleanup import cleanup_expired_tokens
+from app.utils.task_supervisor import supervise
 
 setup_logging(debug=settings.DEBUG)
 
@@ -62,28 +63,21 @@ async def lifespan(app: FastAPI):
     except (ValueError, FileNotFoundError, KeyError):
         logger.warning("Firebase not initialized — push notifications disabled")
 
-    health_task = asyncio.create_task(check_device_health())
-    token_cleanup_task = asyncio.create_task(cleanup_expired_tokens())
-    data_cleanup_task = asyncio.create_task(cleanup_old_data())
-    low_balance_task = asyncio.create_task(run_low_balance_reminder())
-    verification_task = asyncio.create_task(run_verification_fallback())
-    purchase_recovery_task = asyncio.create_task(run_purchase_recovery())
-    reconciliation_task = asyncio.create_task(run_balance_reconciliation())
-    cluster_task = asyncio.create_task(run_cluster_manager())
+    tasks = [
+        supervise(check_device_health(), name="health-check"),
+        supervise(cleanup_expired_tokens(), name="token-cleanup"),
+        supervise(cleanup_old_data(), name="data-cleanup"),
+        supervise(run_low_balance_reminder(), name="low-balance-reminder"),
+        supervise(run_verification_fallback(), name="ride-verification"),
+        supervise(run_purchase_recovery(), name="purchase-recovery"),
+        supervise(run_balance_reconciliation(), name="balance-reconciliation"),
+        supervise(run_cluster_manager(), name="cluster-manager"),
+    ]
 
     yield
 
     # Shutdown — cancel background tasks gracefully
-    for task in (
-        health_task,
-        token_cleanup_task,
-        data_cleanup_task,
-        low_balance_task,
-        verification_task,
-        purchase_recovery_task,
-        reconciliation_task,
-        cluster_task,
-    ):
+    for task in tasks:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
