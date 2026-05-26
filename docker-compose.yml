@@ -65,6 +65,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://skeddy:${DB_PASSWORD}@db:5432/skeddy
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       FIREBASE_CREDENTIALS_PATH: /app/secrets/firebase.json
+      GOOGLE_PLAY_CREDENTIALS_PATH: /app/secrets/google_play.json
     volumes:
       - backupdata:/backups
       - ./secrets:/app/secrets:ro

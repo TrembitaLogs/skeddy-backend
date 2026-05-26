@@ -20,14 +20,19 @@ class TestInitWithFilePath:
 
     def test_initializes_with_file_path(self):
         mock_creds = MagicMock()
+        fake_cred_data = {"type": "service_account", "project_id": "test"}
 
         with (
             patch("app.services.google_play_service.settings") as mock_settings,
             patch(
+                "app.services.google_play_service._load_google_play_credentials",
+                return_value=fake_cred_data,
+            ),
+            patch(
                 "app.services.google_play_service.service_account.Credentials"
-                ".from_service_account_file",
+                ".from_service_account_info",
                 return_value=mock_creds,
-            ) as mock_from_file,
+            ) as mock_from_info,
             patch(
                 "app.services.google_play_service.build",
                 return_value=MagicMock(),
@@ -39,7 +44,7 @@ class TestInitWithFilePath:
 
             svc = GooglePlayService()
 
-            mock_from_file.assert_called_once_with("/path/to/creds.json", scopes=SCOPES)
+            mock_from_info.assert_called_once_with(fake_cred_data, scopes=SCOPES)
             mock_build.assert_called_once_with("androidpublisher", "v3", credentials=mock_creds)
             assert svc._package_name == "com.skeddy.driver"
 
@@ -88,22 +93,22 @@ class TestInitWithJSON:
 
 
 class TestFilePathPriority:
-    """When both env vars are set, file path takes priority."""
+    """When both env vars are set, file path takes priority (helper is called with path)."""
 
     def test_file_path_preferred_over_json(self):
-        mock_creds = MagicMock()
+        fake_cred_data = {"source": "file"}
 
         with (
             patch("app.services.google_play_service.settings") as mock_settings,
             patch(
-                "app.services.google_play_service.service_account.Credentials"
-                ".from_service_account_file",
-                return_value=mock_creds,
-            ) as mock_from_file,
+                "app.services.google_play_service._load_google_play_credentials",
+                return_value=fake_cred_data,
+            ) as mock_loader,
             patch(
                 "app.services.google_play_service.service_account.Credentials"
                 ".from_service_account_info",
-            ) as mock_from_info,
+                return_value=MagicMock(),
+            ),
             patch(
                 "app.services.google_play_service.build",
                 return_value=MagicMock(),
@@ -115,8 +120,10 @@ class TestFilePathPriority:
 
             GooglePlayService()
 
-            mock_from_file.assert_called_once()
-            mock_from_info.assert_not_called()
+            mock_loader.assert_called_once_with(
+                path="/path/to/creds.json",
+                json_blob='{"type": "service_account"}',
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -149,12 +156,17 @@ class TestMissingPackageName:
 
     def test_raises_without_package_name(self):
         mock_creds = MagicMock()
+        fake_cred_data = {"type": "service_account", "project_id": "test"}
 
         with (
             patch("app.services.google_play_service.settings") as mock_settings,
             patch(
+                "app.services.google_play_service._load_google_play_credentials",
+                return_value=fake_cred_data,
+            ),
+            patch(
                 "app.services.google_play_service.service_account.Credentials"
-                ".from_service_account_file",
+                ".from_service_account_info",
                 return_value=mock_creds,
             ),
         ):
@@ -177,12 +189,17 @@ class TestServiceAttribute:
     def test_service_attribute_stored(self):
         mock_creds = MagicMock()
         mock_api_service = MagicMock()
+        fake_cred_data = {"type": "service_account", "project_id": "test"}
 
         with (
             patch("app.services.google_play_service.settings") as mock_settings,
             patch(
+                "app.services.google_play_service._load_google_play_credentials",
+                return_value=fake_cred_data,
+            ),
+            patch(
                 "app.services.google_play_service.service_account.Credentials"
-                ".from_service_account_file",
+                ".from_service_account_info",
                 return_value=mock_creds,
             ),
             patch(
