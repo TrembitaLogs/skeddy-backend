@@ -24,6 +24,14 @@ repos:
         types: [python]
         pass_filenames: false
 
+      - id: check-openapi-errors
+        name: check-openapi-errors
+        entry: uv run python scripts/check_openapi_errors.py
+        language: system
+        types: [python]
+        files: ^(app/routers/.*\.py|app/main\.py|scripts/check_openapi_errors\.py)$
+        pass_filenames: false
+
       - id: pytest
         name: pytest
         entry: uv run pytest --no-cov -x -q
