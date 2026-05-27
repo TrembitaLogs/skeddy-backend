@@ -4,18 +4,32 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.config import settings
+
 # Strict CSP for API routes (no inline scripts/styles needed)
 _API_CSP = "default-src 'none'; frame-ancestors 'none'"
 
-# Relaxed CSP for admin panel — SQLAdmin requires inline scripts/styles and CDN assets
-_ADMIN_CSP = (
-    "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-    "img-src 'self' data:; "
-    "font-src 'self' https://cdn.jsdelivr.net; "
-    "frame-ancestors 'none'"
-)
+
+def _build_admin_csp() -> str:
+    """Build CSP for the admin panel.
+
+    `connect-src` must include the API host so Swagger UI on /admin/api-docs
+    can fetch the OpenAPI schema and execute "Try it out" requests against
+    the API origin (e.g. https://api.beta.skeddy.net). Without it the browser
+    falls back to default-src 'self' and silently blocks cross-origin XHR.
+    """
+    connect_src = "'self'"
+    if settings.API_BASE_URL:
+        connect_src += f" {settings.API_BASE_URL}"
+    return (
+        "default-src 'self'; "
+        f"connect-src {connect_src}; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "img-src 'self' data:; "
+        "font-src 'self' https://cdn.jsdelivr.net; "
+        "frame-ancestors 'none'"
+    )
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -32,7 +46,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
 
         if request.url.path.startswith("/admin"):
-            response.headers["Content-Security-Policy"] = _ADMIN_CSP
+            # Rebuilt per-request so monkeypatched settings (in tests) take effect.
+            response.headers["Content-Security-Policy"] = _build_admin_csp()
         else:
             response.headers["Content-Security-Policy"] = _API_CSP
 
