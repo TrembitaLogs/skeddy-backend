@@ -122,6 +122,12 @@ class Settings(BaseSettings):
     # Environment identifier (dev, staging, production)
     ENVIRONMENT: str = "dev"
 
+    # Public-facing API base URL used by Swagger UI as the OpenAPI `servers[0].url`.
+    # When empty (dev default), Swagger UI falls back to the current host
+    # (relative URLs). On beta/prod set to e.g. https://api.beta.skeddy.net so
+    # `Try it out` requests hit the API host, not the admin host that serves the docs.
+    API_BASE_URL: str = ""
+
     # App version (set via APP_VERSION env var; Docker passes it via ARG/ENV; defaults to "dev")
     APP_VERSION: str = "dev"
 

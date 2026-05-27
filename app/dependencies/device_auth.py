@@ -10,8 +10,8 @@ from app.models.paired_device import PairedDevice
 
 
 async def verify_device(
-    x_device_token: str = Header(..., alias="X-Device-Token"),
-    x_device_id: str = Header(..., alias="X-Device-Id"),
+    x_device_token: str | None = Header(None, alias="X-Device-Token"),
+    x_device_id: str | None = Header(None, alias="X-Device-Id"),
     db: AsyncSession = Depends(get_db),
 ) -> PairedDevice:
     """Verify device token from headers and return the authenticated PairedDevice.
@@ -24,8 +24,15 @@ async def verify_device(
         The matching PairedDevice record.
 
     Raises:
-        HTTPException(401): If the token/device_id combination is invalid or expired.
+        HTTPException(401): If headers are missing, the token/device_id combination
+        is invalid, or the token has expired.
     """
+    # Headers defaulted to None (not Header(...)) so a missing header surfaces as
+    # the project-standard 401 INVALID_DEVICE_TOKEN envelope rather than FastAPI's
+    # default 422 VALIDATION_ERROR.
+    if not x_device_token or not x_device_id:
+        raise HTTPException(status_code=401, detail="INVALID_DEVICE_TOKEN")
+
     token_hash = hashlib.sha256(x_device_token.encode()).hexdigest()
 
     result = await db.execute(

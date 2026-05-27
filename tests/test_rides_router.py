@@ -1153,10 +1153,11 @@ async def test_create_ride_race_condition_returns_200(app_client, db_session):
 # ---------------------------------------------------------------------------
 
 
-async def test_create_ride_missing_device_headers_returns_422(app_client):
-    """POST /rides without X-Device-Token/X-Device-Id headers -> 422."""
+async def test_create_ride_missing_device_headers_returns_401(app_client):
+    """POST /rides without X-Device-Token/X-Device-Id headers -> 401."""
     resp = await app_client.post(RIDES_URL, json=_ride_body())
-    assert resp.status_code == 422
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "INVALID_DEVICE_TOKEN"
 
 
 # ===========================================================================

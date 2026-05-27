@@ -221,4 +221,4 @@ class TestConcurrentLocking:
             with pytest.raises(HTTPException) as exc_info:
                 await charge_credits(user.id, 10, ref_id, db_session, mock_redis)
             assert exc_info.value.status_code == 503
-            assert "locked" in exc_info.value.detail.lower()
+            assert exc_info.value.detail == "SERVICE_UNAVAILABLE"

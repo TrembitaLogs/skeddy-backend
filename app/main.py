@@ -103,6 +103,12 @@ async def lifespan(app: FastAPI):
     await close_redis()
 
 
+_openapi_servers: list[dict[str, str]] = (
+    [{"url": settings.API_BASE_URL, "description": settings.ENVIRONMENT}]
+    if settings.API_BASE_URL
+    else []
+)
+
 app = FastAPI(
     title="Skeddy API",
     version=settings.APP_VERSION,
@@ -110,6 +116,7 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    servers=_openapi_servers,
 )
 
 register_exception_handlers(app)

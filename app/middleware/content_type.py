@@ -4,7 +4,9 @@ import logging
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
+
+from app.schemas.errors import api_error_response
 
 logger = logging.getLogger(__name__)
 
@@ -24,15 +26,7 @@ class ContentTypeMiddleware(BaseHTTPMiddleware):
         ):
             content_type = request.headers.get("content-type", "")
             if not content_type.startswith("application/json"):
-                return JSONResponse(
-                    status_code=415,
-                    content={
-                        "error": {
-                            "code": "UNSUPPORTED_MEDIA_TYPE",
-                            "message": "Content-Type must be application/json",
-                        }
-                    },
-                )
+                return api_error_response(415, "UNSUPPORTED_MEDIA_TYPE")
 
         response: Response = await call_next(request)
         return response

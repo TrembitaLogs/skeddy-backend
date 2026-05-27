@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from app.middleware.request_id import request_id_ctx
-from app.schemas.errors import ERROR_MESSAGES
+from app.schemas.errors import ERROR_MESSAGES, api_error_response
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 # callers that import it from this module. The canonical source is
 # app/schemas/errors.py.
 __all__ = ["ERROR_MESSAGES", "register_exception_handlers"]
+
+
+# Codes from third-party libraries (e.g. FastAPI's built-in HTTPBearer raising
+# "Not authenticated") that we accept passing through unmapped — they're not
+# real ERROR_MESSAGES keys but legacy edge cases. Anything else triggers our
+# strict path through api_error_response.
+_LEGACY_PASSTHROUGH_DETAILS = {"Not authenticated"}
 
 
 def _extract_error_info(detail: Any) -> tuple[str, str]:
@@ -48,6 +55,11 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
     """Handle HTTPException with unified JSON error format."""
     assert isinstance(exc, HTTPException)
     code, message = _extract_error_info(exc.detail)
+    # Codes that exist in ERROR_MESSAGES go through the strict emitter so the
+    # message always matches the canonical source. Dict-detail handlers
+    # (e.g. /rides/events) and legacy third-party strings bypass the lookup.
+    if isinstance(exc.detail, str) and code in ERROR_MESSAGES:
+        return api_error_response(exc.status_code, code)
     return JSONResponse(
         status_code=exc.status_code,
         content={"error": {"code": code, "message": message}},
@@ -57,25 +69,14 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
 async def validation_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle Pydantic RequestValidationError with unified JSON error format."""
     assert isinstance(exc, RequestValidationError)
-    details = []
-    for err in exc.errors():
-        details.append(
-            {
-                "field": ".".join(str(loc) for loc in err["loc"]),
-                "message": err["msg"],
-            }
-        )
-
-    return JSONResponse(
-        status_code=422,
-        content={
-            "error": {
-                "code": "VALIDATION_ERROR",
-                "message": "Invalid request data",
-                "details": details,
-            }
-        },
-    )
+    details = [
+        {
+            "field": ".".join(str(loc) for loc in err["loc"]),
+            "message": err["msg"],
+        }
+        for err in exc.errors()
+    ]
+    return api_error_response(422, "VALIDATION_ERROR", details=details)
 
 
 async def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -91,10 +92,7 @@ async def general_exception_handler(request: Request, exc: Exception) -> JSONRes
         sentry_sdk.set_tag("request_id", request_id)
     sentry_sdk.capture_exception(exc)
 
-    return JSONResponse(
-        status_code=500,
-        content={"error": {"code": "INTERNAL_ERROR", "message": "Internal server error"}},
-    )
+    return api_error_response(500, "INTERNAL_ERROR")
 
 
 def register_exception_handlers(app: FastAPI) -> None:

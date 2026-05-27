@@ -9,7 +9,9 @@ from urllib.parse import urlparse
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
+
+from app.schemas.errors import api_error_response
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +59,6 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                     origin,
                     path,
                 )
-                return JSONResponse(
-                    {"error": {"code": "CSRF_FAILED", "message": "CSRF validation failed"}},
-                    status_code=403,
-                )
+                return api_error_response(403, "CSRF_FAILED")
 
         return await call_next(request)

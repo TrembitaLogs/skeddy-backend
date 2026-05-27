@@ -48,11 +48,11 @@ async def _pair_device(client, email, device_id):
 
 
 @pytest.mark.asyncio
-async def test_ping_no_device_headers_returns_error(app_client):
-    """POST /ping without device headers returns 401 or 422."""
+async def test_ping_no_device_headers_returns_401(app_client):
+    """POST /ping without device headers returns 401 INVALID_DEVICE_TOKEN."""
     resp = await app_client.post(PING_URL, json={"timezone": "UTC", "app_version": "1.0.0"})
-    # 422 when device headers are missing (validation), 401 when present but invalid
-    assert resp.status_code in (401, 422)
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "INVALID_DEVICE_TOKEN"
 
 
 @pytest.mark.asyncio

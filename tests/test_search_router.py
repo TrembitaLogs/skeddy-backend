@@ -281,16 +281,17 @@ async def test_start_then_stop_then_status_shows_inactive(app_client, db_session
 # ===== POST /search/device-override (Task 7.5) =====
 
 
-# --- 7.5 Test 1: without device headers → 422 (missing required headers) ---
+# --- 7.5 Test 1: without device headers → 401 INVALID_DEVICE_TOKEN ---
 
 
-async def test_device_override_without_headers_returns_422(app_client):
-    """POST /search/device-override without X-Device-* headers -> 422."""
+async def test_device_override_without_headers_returns_401(app_client):
+    """POST /search/device-override without X-Device-* headers -> 401."""
     response = await app_client.post(
         DEVICE_OVERRIDE_URL,
         json={"active": True},
     )
-    assert response.status_code == 422
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_DEVICE_TOKEN"
 
 
 # --- 7.5 Test 2: invalid device token → 401 ---
