@@ -12,21 +12,15 @@ import logging
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.schemas.errors import api_error_response
+
 logger = logging.getLogger(__name__)
 
 MAX_REQUEST_BODY_SIZE = 1 * 1024 * 1024  # 1 MiB
 
 
 def _too_large_response() -> JSONResponse:
-    return JSONResponse(
-        status_code=413,
-        content={
-            "error": {
-                "code": "PAYLOAD_TOO_LARGE",
-                "message": f"Request body exceeds {MAX_REQUEST_BODY_SIZE} bytes",
-            }
-        },
-    )
+    return api_error_response(413, "PAYLOAD_TOO_LARGE")
 
 
 class RequestBodySizeMiddleware:

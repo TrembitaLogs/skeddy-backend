@@ -2,7 +2,6 @@ import contextlib
 import logging
 from uuid import UUID
 
-from fastapi import HTTPException
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select, text
@@ -12,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.paired_device import PairedDevice
+from app.schemas.errors import raise_api_error
 from app.services.cluster_service import remove_device_from_cluster
 from app.services.config_service import (
     get_registration_bonus_credits,
@@ -122,7 +122,7 @@ async def charge_credits(
         result = await db.execute(stmt)
     except OperationalError as e:
         if "could not obtain lock" in str(e):
-            raise HTTPException(status_code=503, detail="Balance locked, retry later")
+            raise_api_error(503, "SERVICE_UNAVAILABLE")
         raise
 
     balance_row = result.scalar_one_or_none()
@@ -236,7 +236,7 @@ async def add_credits(
         result = await db.execute(stmt)
     except OperationalError as e:
         if "canceling statement due to statement timeout" in str(e):
-            raise HTTPException(status_code=503, detail="Operation timed out, retry later")
+            raise_api_error(503, "SERVICE_UNAVAILABLE")
         raise
 
     balance_row = result.scalar_one_or_none()

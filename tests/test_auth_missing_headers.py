@@ -94,12 +94,12 @@ async def test_ping_without_any_device_headers_returns_invalid_device_token(app_
 # ── Rate-limit handler — message must come from ERROR_MESSAGES ─────────
 
 
-def test_rate_limit_handlers_use_error_messages():
-    """Both 429 handlers must pull `message` from ERROR_MESSAGES, not hardcode.
+def test_rate_limit_handlers_use_central_emitter():
+    """Both 429 handlers must build response via api_error_response, not hardcode.
 
-    Was: rate_limit_exceeded_handler / fallback_rate_limit_handler hardcoded
-    "Rate limit exceeded. Try again later." Docs/examples (and ERROR_MESSAGES)
-    say "Rate limit exceeded". This test pins the unified source of truth.
+    Pre-PR each handler had its own copy of the message string. Now they go
+    through the single emitter so a future tweak to ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"]
+    propagates automatically.
     """
     import inspect
 
@@ -111,14 +111,11 @@ def test_rate_limit_handlers_use_error_messages():
 
     for handler in (rate_limit_exceeded_handler, fallback_rate_limit_handler):
         src = inspect.getsource(handler)
-        # No stray hardcoded copies of the message
         assert "Rate limit exceeded. Try again later" not in src, (
             f"{handler.__name__} still hardcodes the old message"
         )
-        # And it references ERROR_MESSAGES
-        assert 'ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"]' in src, (
-            f"{handler.__name__} should read message from ERROR_MESSAGES"
+        assert 'api_error_response(429, "RATE_LIMIT_EXCEEDED")' in src, (
+            f"{handler.__name__} should use api_error_response()"
         )
 
-    # And ERROR_MESSAGES has the canonical short string
     assert ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"] == "Rate limit exceeded"

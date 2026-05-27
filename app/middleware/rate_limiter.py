@@ -31,7 +31,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from app.config import settings
-from app.schemas.errors import ERROR_MESSAGES
+from app.schemas.errors import api_error_response
 
 logger = logging.getLogger(__name__)
 
@@ -177,15 +177,7 @@ def get_user_key(request: Request) -> str:
 
 async def rate_limit_exceeded_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle RateLimitExceeded with unified JSON error format and rate limit headers."""
-    response = JSONResponse(
-        status_code=429,
-        content={
-            "error": {
-                "code": "RATE_LIMIT_EXCEEDED",
-                "message": ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"],
-            }
-        },
-    )
+    response = api_error_response(429, "RATE_LIMIT_EXCEEDED")
     # Inject rate limit headers (X-RateLimit-*, Retry-After)
     view_rate_limit = getattr(request.state, "view_rate_limit", None)
     if view_rate_limit:
@@ -197,15 +189,7 @@ async def rate_limit_exceeded_handler(request: Request, exc: Exception) -> JSONR
 
 async def fallback_rate_limit_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle in-memory fallback rate limit exceeded with the same format."""
-    return JSONResponse(
-        status_code=429,
-        content={
-            "error": {
-                "code": "RATE_LIMIT_EXCEEDED",
-                "message": ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"],
-            }
-        },
-    )
+    return api_error_response(429, "RATE_LIMIT_EXCEEDED")
 
 
 def setup_rate_limiter(app: FastAPI) -> None:

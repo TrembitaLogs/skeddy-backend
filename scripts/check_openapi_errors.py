@@ -21,9 +21,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ROUTERS_DIR = ROOT / "app" / "routers"
-MAIN_PY = ROOT / "app" / "main.py"
-ERRORS_PY = ROOT / "app" / "schemas" / "errors.py"
+APP_DIR = ROOT / "app"
+ROUTERS_DIR = APP_DIR / "routers"
+MAIN_PY = APP_DIR / "main.py"
+ERRORS_PY = APP_DIR / "schemas" / "errors.py"
+MIDDLEWARE_DIR = APP_DIR / "middleware"
+SERVICES_DIR = APP_DIR / "services"
+
+# Files allowed to construct error envelopes directly:
+#   - errors.py — the source of truth (defines api_error_response itself)
+#   - error_handler.py — fallback absorber for third-party detail strings
+#     (e.g. legacy HTTPBearer "Not authenticated") and dict-detail handlers
+#     where the message doesn't come from ERROR_MESSAGES by design.
+_GUARD_ALLOWED = {
+    ERRORS_PY.resolve(),
+    (APP_DIR / "middleware" / "error_handler.py").resolve(),
+}
 
 # Dependency callable name → set of status codes it can raise on its own.
 # Keep in sync with app/dependencies/*.py.
@@ -42,6 +55,9 @@ ALLOWED_DOCUMENTED_WITHOUT_RAISE: set[str] = {
     "VALIDATION_ERROR",
     "INTERNAL_ERROR",
     "RATE_LIMIT_EXCEEDED",
+    "PAYLOAD_TOO_LARGE",
+    "UNSUPPORTED_MEDIA_TYPE",
+    "CSRF_FAILED",
     # app/dependencies/auth.py — get_current_user
     "INVALID_OR_EXPIRED_TOKEN",
     "INVALID_TOKEN_PAYLOAD",
@@ -426,6 +442,77 @@ def find_missing_in_source(source: str, *, path: Path | None = None) -> list[Fin
     return findings
 
 
+def _scan_envelope_bypass(source: str, path: Path) -> list[str]:
+    """Detect direct error-envelope constructions that bypass api_error_response.
+
+    Flags two patterns outside app/schemas/errors.py:
+      1. ``JSONResponse(... content={"error": {...}} ...)`` — should go through
+         api_error_response so message comes from ERROR_MESSAGES.
+      2. ``raise HTTPException(detail="english sentence with spaces")`` — code
+         field will leak that string. Use raise_api_error(status, "CODE") instead.
+    """
+    if path.resolve() in _GUARD_ALLOWED:
+        return []
+    issues: list[str] = []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return issues
+
+    for node in ast.walk(tree):
+        # Pattern 1: JSONResponse with {"error": ...}
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "JSONResponse"
+        ):
+            content_expr: ast.expr | None = None
+            for kw in node.keywords:
+                if kw.arg == "content":
+                    content_expr = kw.value
+            if content_expr is None and node.args:
+                content_expr = node.args[0]
+            if isinstance(content_expr, ast.Dict) and any(
+                isinstance(k, ast.Constant) and k.value == "error" for k in content_expr.keys
+            ):
+                line = node.lineno
+                issues.append(
+                    f"{path.relative_to(ROOT)}:{line} — JSONResponse builds error "
+                    f"envelope directly; use api_error_response() from "
+                    f"app.schemas.errors instead."
+                )
+
+        # Pattern 2: raise HTTPException(detail="english sentence")
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            call = node.exc
+            if isinstance(call.func, ast.Name) and call.func.id == "HTTPException":
+                for kw in call.keywords:
+                    if (
+                        kw.arg == "detail"
+                        and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str)
+                        and " " in kw.value.value
+                    ):
+                        line = node.lineno
+                        issues.append(
+                            f"{path.relative_to(ROOT)}:{line} — HTTPException(detail="
+                            f"{kw.value.value!r}) leaks an English string as `code`; "
+                            f"use raise_api_error(status, 'SCREAMING_SNAKE_CODE')."
+                        )
+    return issues
+
+
+def _collect_guard_targets() -> list[Path]:
+    """Files where direct envelope construction is forbidden."""
+    targets: list[Path] = []
+    for d in (ROUTERS_DIR, MIDDLEWARE_DIR, SERVICES_DIR):
+        if d.exists():
+            targets.extend(sorted(d.rglob("*.py")))
+    if MAIN_PY.exists():
+        targets.append(MAIN_PY)
+    return [t for t in targets if t.name != "__init__.py"]
+
+
 def main(argv: list[str] | None = None) -> int:
     files: list[Path] = []
     files.extend(sorted(ROUTERS_DIR.glob("*.py")))
@@ -438,16 +525,28 @@ def main(argv: list[str] | None = None) -> int:
             continue
         all_findings.extend(find_missing_in_source(f.read_text(), path=f))
 
-    if not all_findings:
+    guard_issues: list[str] = []
+    for f in _collect_guard_targets():
+        guard_issues.extend(_scan_envelope_bypass(f.read_text(), f))
+
+    if not all_findings and not guard_issues:
         print("OpenAPI docs OK — every raise HTTPException is documented.")
         return 0
 
-    print("OpenAPI docs drift detected:\n")
-    for fnd in all_findings:
-        print(fnd.format())
-        print()
-    print(f"Total: {len(all_findings)} endpoints with missing docs.")
-    return 1
+    if all_findings:
+        print("OpenAPI docs drift detected:\n")
+        for fnd in all_findings:
+            print(fnd.format())
+            print()
+        print(f"Total: {len(all_findings)} endpoints with missing docs.")
+    if guard_issues:
+        if all_findings:
+            print()
+        print("Envelope-bypass violations:\n")
+        for issue in guard_issues:
+            print(f"  - {issue}")
+        print(f"\nTotal: {len(guard_issues)} bypass(es) of api_error_response/raise_api_error.")
+    return 1  # any failure → non-zero
 
 
 if __name__ == "__main__":

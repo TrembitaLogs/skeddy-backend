@@ -1,12 +1,19 @@
-"""OpenAPI error response schemas + builder helpers.
+"""OpenAPI error response schemas + builder helpers + central error emitter.
 
-Centralizes the error envelope shape used by app/middleware/error_handler.py so
-every endpoint's Swagger documentation can reuse the same Pydantic model and
-example builder. See docs/AUTH.md and docs/DESIGN.md for the API contract.
+Single source of truth for the API error contract:
+- ERROR_MESSAGES — exact `error.message` strings the server returns
+- ERROR_DESCRIPTIONS — longer developer-facing summaries shown in Swagger UI
+- raise_api_error / api_error_response — the ONLY way code should emit error
+  responses. They validate that the code exists in ERROR_MESSAGES, making
+  message-drift architecturally impossible.
+
+See docs/AUTH.md and docs/DESIGN.md for the API contract.
 """
 
-from typing import Any
+from typing import Any, NoReturn
 
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 
@@ -84,6 +91,8 @@ ERROR_MESSAGES: dict[str, str] = {
     # Validation / rate limiting / service
     "VALIDATION_ERROR": "Invalid request data",
     "UNSUPPORTED_MEDIA_TYPE": "Content-Type must be application/json",
+    "PAYLOAD_TOO_LARGE": "Request body too large",
+    "CSRF_FAILED": "CSRF validation failed",
     "RATE_LIMIT_EXCEEDED": "Rate limit exceeded",
     "SERVICE_UNAVAILABLE": "Service temporarily unavailable",
     "INTERNAL_ERROR": "Internal server error",
@@ -162,6 +171,10 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
         "Request body or query failed Pydantic validation. See `details` for per-field errors."
     ),
     "UNSUPPORTED_MEDIA_TYPE": "Content-Type must be application/json.",
+    "PAYLOAD_TOO_LARGE": ("Request body exceeded the maximum allowed size (currently 1 MB)."),
+    "CSRF_FAILED": (
+        "CSRF token missing or invalid on a state-changing request from a browser origin."
+    ),
     "RATE_LIMIT_EXCEEDED": "Too many requests — see `Retry-After` header.",
     "SERVICE_UNAVAILABLE": (
         "Upstream dependency (Redis / Google Play API) is unavailable. Retry-safe."
@@ -263,3 +276,49 @@ def responses_for(spec: dict[int, list[str]]) -> dict[int | str, dict[str, Any]]
         else:
             out[status] = build_error_response(codes)
     return out
+
+
+# ── Central error emitters ────────────────────────────────────────────────
+#
+# These are the ONLY supported ways to emit an error response.
+# They guarantee:
+#   * `code` is a known SCREAMING_SNAKE_CASE identifier
+#   * `message` always comes from ERROR_MESSAGES (single source of truth)
+#   * Swagger UI examples and real server responses cannot drift apart
+#
+# `ValueError` on unknown codes is intentional — it makes a typo or undeclared
+# code blow up loudly in tests/CI rather than silently leak a wrong string
+# into production.
+
+
+def raise_api_error(status_code: int, code: str) -> NoReturn:
+    """Raise an HTTPException that the global handler renders into the
+    standard envelope. Use this in router handlers and service functions.
+    """
+    if code not in ERROR_MESSAGES:
+        raise ValueError(
+            f"Unknown error code: {code!r}. Add it to ERROR_MESSAGES "
+            f"and ERROR_DESCRIPTIONS in app/schemas/errors.py first."
+        )
+    raise HTTPException(status_code=status_code, detail=code)
+
+
+def api_error_response(
+    status_code: int,
+    code: str,
+    **extras: Any,
+) -> JSONResponse:
+    """Build a JSONResponse with the standard envelope.
+
+    Use this in middleware and FastAPI exception handlers where you cannot
+    raise HTTPException (because you are already inside one). `extras` get
+    merged into the inner `error` object (for fields like `details` on 422).
+    """
+    if code not in ERROR_MESSAGES:
+        raise ValueError(
+            f"Unknown error code: {code!r}. Add it to ERROR_MESSAGES "
+            f"and ERROR_DESCRIPTIONS in app/schemas/errors.py first."
+        )
+    error: dict[str, Any] = {"code": code, "message": ERROR_MESSAGES[code]}
+    error.update(extras)
+    return JSONResponse(status_code=status_code, content={"error": error})
