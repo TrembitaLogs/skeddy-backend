@@ -39,7 +39,7 @@ from app.schemas.auth import (
     ResetPasswordRequest,
     VerifyEmailRequest,
 )
-from app.schemas.errors import responses_for
+from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.schemas.pairing import SearchLoginRequest, SearchLoginResponse
 from app.services.auth_service import (
     blacklist_access_token,
@@ -77,15 +77,6 @@ from app.utils.codes import generate_six_digit_code
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-# Status sets reused across Bearer-protected endpoints.
-# Mirrors get_current_user (app/dependencies/auth.py).
-_BEARER_TOKEN_ERRORS = [
-    "INVALID_OR_EXPIRED_TOKEN",
-    "INVALID_TOKEN_PAYLOAD",
-    "TOKEN_REVOKED",
-    "USER_NOT_FOUND",
-]
 
 # NOTE: `request: Request` and `response: Response` parameters appear in every endpoint
 # because slowapi's @limiter.limit() decorator requires `request` for key extraction
@@ -261,7 +252,7 @@ async def refresh(
     response_model=ProfileResponse,
     responses=responses_for(
         {
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
@@ -299,7 +290,7 @@ async def get_profile(
     responses=responses_for(
         {
             400: ["ALREADY_VERIFIED"],
-            401: [*_BEARER_TOKEN_ERRORS, "INVALID_VERIFICATION_CODE"],
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_VERIFICATION_CODE"],
             409: ["EMAIL_ALREADY_EXISTS"],
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED", "TOO_MANY_ATTEMPTS"],
@@ -408,7 +399,7 @@ async def verify_email(
     responses=responses_for(
         {
             400: ["EMAIL_UNCHANGED"],
-            401: [*_BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
             409: ["EMAIL_ALREADY_EXISTS"],
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],
@@ -462,7 +453,7 @@ async def change_email(
     responses=responses_for(
         {
             400: ["ALREADY_VERIFIED"],
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
@@ -500,7 +491,7 @@ async def resend_verification(
     response_model=OkResponse,
     responses=responses_for(
         {
-            401: [*_BEARER_TOKEN_ERRORS, "INVALID_CURRENT_PASSWORD"],
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_CURRENT_PASSWORD"],
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
@@ -531,7 +522,7 @@ async def change_password(
     response_model=OkResponse,
     responses=responses_for(
         {
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
@@ -560,7 +551,7 @@ async def logout(
     response_model=OkResponse,
     responses=responses_for(
         {
-            401: [*_BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],

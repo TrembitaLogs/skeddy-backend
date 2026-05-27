@@ -11,7 +11,7 @@ from app.models.paired_device import PairedDevice
 from app.models.user import User
 from app.redis import get_redis
 from app.schemas.auth import OkResponse
-from app.schemas.errors import responses_for
+from app.schemas.errors import BEARER_TOKEN_ERRORS, DEVICE_TOKEN_ERRORS, responses_for
 from app.schemas.search import (
     DeviceOverrideRequest,
     SearchStatusResponse,
@@ -25,14 +25,6 @@ from app.services.search_service import get_search_status_with_device, set_searc
 
 router = APIRouter(prefix="/search", tags=["search"])
 
-_BEARER_TOKEN_ERRORS = [
-    "INVALID_OR_EXPIRED_TOKEN",
-    "INVALID_TOKEN_PAYLOAD",
-    "TOKEN_REVOKED",
-    "USER_NOT_FOUND",
-]
-_DEVICE_TOKEN_ERRORS = ["INVALID_DEVICE_TOKEN", "DEVICE_TOKEN_EXPIRED"]
-
 
 @router.post(
     "/start",
@@ -40,7 +32,7 @@ _DEVICE_TOKEN_ERRORS = ["INVALID_DEVICE_TOKEN", "DEVICE_TOKEN_EXPIRED"]
     responses=responses_for(
         {
             400: ["NO_PAIRED_DEVICE"],
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             403: ["EMAIL_NOT_VERIFIED", "INSUFFICIENT_CREDITS"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
@@ -74,7 +66,7 @@ async def start_search(
     response_model=OkResponse,
     responses=responses_for(
         {
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
@@ -99,7 +91,7 @@ async def stop_search(
     response_model=SearchStatusResponse,
     responses=responses_for(
         {
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
@@ -145,7 +137,7 @@ async def get_status(
     response_model=OkResponse,
     responses=responses_for(
         {
-            401: _DEVICE_TOKEN_ERRORS,
+            401: DEVICE_TOKEN_ERRORS,
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],

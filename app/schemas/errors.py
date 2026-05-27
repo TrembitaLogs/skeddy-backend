@@ -172,6 +172,19 @@ def _build_validation_response(codes: list[str]) -> dict[str, Any]:
     }
 
 
+# Status-code-to-codes presets reused across routers.
+# Keep in sync with app/dependencies/auth.py (get_current_user) and
+# app/dependencies/device_auth.py (verify_device).
+BEARER_TOKEN_ERRORS = [
+    "INVALID_OR_EXPIRED_TOKEN",
+    "INVALID_TOKEN_PAYLOAD",
+    "TOKEN_REVOKED",
+    "USER_NOT_FOUND",
+]
+
+DEVICE_TOKEN_ERRORS = ["INVALID_DEVICE_TOKEN", "DEVICE_TOKEN_EXPIRED"]
+
+
 def responses_for(spec: dict[int, list[str]]) -> dict[int | str, dict[str, Any]]:
     """Build a complete FastAPI ``responses=...`` dict from {status: [codes]}.
 

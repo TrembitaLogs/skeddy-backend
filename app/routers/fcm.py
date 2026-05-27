@@ -6,18 +6,11 @@ from app.dependencies.auth import get_current_user
 from app.middleware.rate_limiter import get_user_key, limiter
 from app.models.user import User
 from app.schemas.auth import OkResponse
-from app.schemas.errors import responses_for
+from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.schemas.fcm import FcmRegisterRequest
 from app.services.fcm_service import update_user_fcm_token
 
 router = APIRouter(prefix="/fcm", tags=["fcm"])
-
-_BEARER_TOKEN_ERRORS = [
-    "INVALID_OR_EXPIRED_TOKEN",
-    "INVALID_TOKEN_PAYLOAD",
-    "TOKEN_REVOKED",
-    "USER_NOT_FOUND",
-]
 
 
 @router.post(
@@ -25,7 +18,7 @@ _BEARER_TOKEN_ERRORS = [
     response_model=OkResponse,
     responses=responses_for(
         {
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],

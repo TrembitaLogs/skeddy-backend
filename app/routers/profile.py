@@ -9,19 +9,12 @@ from app.database import get_db
 from app.dependencies.auth import get_current_user
 from app.middleware.rate_limiter import get_user_key, limiter
 from app.models.user import User
-from app.schemas.errors import responses_for
+from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.schemas.profile import UpdateProfileRequest, UpdateProfileResponse
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/profile", tags=["profile"])
-
-_BEARER_TOKEN_ERRORS = [
-    "INVALID_OR_EXPIRED_TOKEN",
-    "INVALID_TOKEN_PAYLOAD",
-    "TOKEN_REVOKED",
-    "USER_NOT_FOUND",
-]
 
 
 @router.patch(
@@ -29,7 +22,7 @@ _BEARER_TOKEN_ERRORS = [
     response_model=UpdateProfileResponse,
     responses=responses_for(
         {
-            401: _BEARER_TOKEN_ERRORS,
+            401: BEARER_TOKEN_ERRORS,
             409: ["PHONE_ALREADY_EXISTS"],
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],

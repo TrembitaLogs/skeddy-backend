@@ -10,7 +10,7 @@ from app.dependencies.device_auth import verify_device
 from app.middleware.rate_limiter import get_device_key, limiter
 from app.models.paired_device import PairedDevice
 from app.redis import get_redis
-from app.schemas.errors import responses_for
+from app.schemas.errors import DEVICE_TOKEN_ERRORS, responses_for
 from app.schemas.ping import PingFiltersResponse, PingRequest, PingResponse, VerifyRideItem
 from app.services.config_service import batch_get_ping_configs
 from app.services.credit_service import get_balance
@@ -32,15 +32,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["ping"])
 
-_DEVICE_TOKEN_ERRORS = ["INVALID_DEVICE_TOKEN", "DEVICE_TOKEN_EXPIRED"]
-
 
 @router.post(
     "/ping",
     response_model=PingResponse,
     responses=responses_for(
         {
-            401: _DEVICE_TOKEN_ERRORS,
+            401: DEVICE_TOKEN_ERRORS,
             422: ["VALIDATION_ERROR", "INVALID_TIMEZONE", "INVALID_TIME_FORMAT"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
