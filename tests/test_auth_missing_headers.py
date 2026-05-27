@@ -89,3 +89,36 @@ async def test_ping_without_any_device_headers_returns_invalid_device_token(app_
             "message": "Invalid device token",
         }
     }
+
+
+# ── Rate-limit handler — message must come from ERROR_MESSAGES ─────────
+
+
+def test_rate_limit_handlers_use_error_messages():
+    """Both 429 handlers must pull `message` from ERROR_MESSAGES, not hardcode.
+
+    Was: rate_limit_exceeded_handler / fallback_rate_limit_handler hardcoded
+    "Rate limit exceeded. Try again later." Docs/examples (and ERROR_MESSAGES)
+    say "Rate limit exceeded". This test pins the unified source of truth.
+    """
+    import inspect
+
+    from app.middleware.rate_limiter import (
+        fallback_rate_limit_handler,
+        rate_limit_exceeded_handler,
+    )
+    from app.schemas.errors import ERROR_MESSAGES
+
+    for handler in (rate_limit_exceeded_handler, fallback_rate_limit_handler):
+        src = inspect.getsource(handler)
+        # No stray hardcoded copies of the message
+        assert "Rate limit exceeded. Try again later" not in src, (
+            f"{handler.__name__} still hardcodes the old message"
+        )
+        # And it references ERROR_MESSAGES
+        assert 'ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"]' in src, (
+            f"{handler.__name__} should read message from ERROR_MESSAGES"
+        )
+
+    # And ERROR_MESSAGES has the canonical short string
+    assert ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"] == "Rate limit exceeded"

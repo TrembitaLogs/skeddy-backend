@@ -120,7 +120,7 @@ async def test_rate_limit_exceeded_returns_429_with_unified_format(client):
     body = response.json()
     assert "error" in body
     assert body["error"]["code"] == "RATE_LIMIT_EXCEEDED"
-    assert body["error"]["message"] == "Rate limit exceeded. Try again later."
+    assert body["error"]["message"] == "Rate limit exceeded"
 
 
 @pytest.mark.asyncio

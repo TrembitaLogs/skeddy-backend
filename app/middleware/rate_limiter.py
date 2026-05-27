@@ -31,6 +31,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from app.config import settings
+from app.schemas.errors import ERROR_MESSAGES
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +182,7 @@ async def rate_limit_exceeded_handler(request: Request, exc: Exception) -> JSONR
         content={
             "error": {
                 "code": "RATE_LIMIT_EXCEEDED",
-                "message": "Rate limit exceeded. Try again later.",
+                "message": ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"],
             }
         },
     )
@@ -201,7 +202,7 @@ async def fallback_rate_limit_handler(request: Request, exc: Exception) -> JSONR
         content={
             "error": {
                 "code": "RATE_LIMIT_EXCEEDED",
-                "message": "Rate limit exceeded. Try again later.",
+                "message": ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"],
             }
         },
     )
