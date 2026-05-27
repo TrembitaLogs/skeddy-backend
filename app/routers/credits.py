@@ -27,6 +27,7 @@ from app.schemas.credits import (
     RestoreCreditsRequest,
     RestoreCreditsResponse,
 )
+from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.services.config_service import get_credit_products
 from app.services.credit_service import add_credits, cache_balance, get_balance
 from app.services.google_play_service import (
@@ -321,7 +322,22 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
     return await _finalize_purchase(req.order, req.user_id, db, req.redis, req.response)
 
 
-@router.post("/purchase", response_model=PurchaseResponse, status_code=201)
+@router.post(
+    "/purchase",
+    response_model=PurchaseResponse,
+    status_code=201,
+    responses=responses_for(
+        {
+            400: ["UNKNOWN_PRODUCT", "INVALID_PRODUCT_CONFIG", "INVALID_PURCHASE_TOKEN"],
+            401: BEARER_TOKEN_ERRORS,
+            409: ["ORDER_STATE_CONFLICT"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("10/minute", key_func=get_user_key)
 async def purchase_credits(
     request: Request,
@@ -406,7 +422,21 @@ async def purchase_credits(
     )
 
 
-@router.post("/restore", response_model=RestoreCreditsResponse)
+@router.post(
+    "/restore",
+    response_model=RestoreCreditsResponse,
+    responses=responses_for(
+        {
+            401: BEARER_TOKEN_ERRORS,
+            404: ["NO_MATCH"],
+            409: ["ALREADY_RESTORED"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("3/hour", key_func=get_user_key)
 async def restore_legacy_credits(
     request: Request,

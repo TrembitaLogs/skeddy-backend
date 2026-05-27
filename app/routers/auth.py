@@ -39,6 +39,7 @@ from app.schemas.auth import (
     ResetPasswordRequest,
     VerifyEmailRequest,
 )
+from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.schemas.pairing import SearchLoginRequest, SearchLoginResponse
 from app.services.auth_service import (
     blacklist_access_token,
@@ -82,7 +83,19 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 # and `response` for injecting rate-limit headers (X-RateLimit-*, Retry-After).
 
 
-@router.post("/register", response_model=AuthResponse, status_code=201)
+@router.post(
+    "/register",
+    response_model=AuthResponse,
+    status_code=201,
+    responses=responses_for(
+        {
+            409: ["EMAIL_ALREADY_EXISTS", "PHONE_ALREADY_EXISTS"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+        }
+    ),
+)
 @limiter.limit("10/minute")
 async def register(
     request: Request,
@@ -149,7 +162,18 @@ async def register(
     return AuthResponse(user_id=user.id, access_token=access_token, refresh_token=refresh_token)
 
 
-@router.post("/login", response_model=AuthResponse)
+@router.post(
+    "/login",
+    response_model=AuthResponse,
+    responses=responses_for(
+        {
+            401: ["INVALID_CREDENTIALS"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED", "ACCOUNT_LOCKED"],
+            500: ["INTERNAL_ERROR"],
+        }
+    ),
+)
 @limiter.limit("10/minute")
 async def login(
     request: Request,
@@ -199,7 +223,18 @@ async def login(
     return AuthResponse(user_id=user.id, access_token=access_token, refresh_token=refresh_token)
 
 
-@router.post("/refresh", response_model=AuthResponse)
+@router.post(
+    "/refresh",
+    response_model=AuthResponse,
+    responses=responses_for(
+        {
+            401: ["INVALID_REFRESH_TOKEN", "REFRESH_TOKEN_EXPIRED"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+        }
+    ),
+)
 @limiter.limit("10/minute")
 async def refresh(
     request: Request,
@@ -212,7 +247,18 @@ async def refresh(
     return AuthResponse(**result)
 
 
-@router.get("/me", response_model=ProfileResponse)
+@router.get(
+    "/me",
+    response_model=ProfileResponse,
+    responses=responses_for(
+        {
+            401: BEARER_TOKEN_ERRORS,
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("60/minute", key_func=get_user_key)
 async def get_profile(
     request: Request,
@@ -238,7 +284,21 @@ async def get_profile(
     )
 
 
-@router.post("/verify-email", response_model=OkResponse)
+@router.post(
+    "/verify-email",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            400: ["ALREADY_VERIFIED"],
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_VERIFICATION_CODE"],
+            409: ["EMAIL_ALREADY_EXISTS"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED", "TOO_MANY_ATTEMPTS"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("10/minute", key_func=get_user_key)
 async def verify_email(
     request: Request,
@@ -333,7 +393,21 @@ async def verify_email(
     return OkResponse()
 
 
-@router.post("/change-email", response_model=OkResponse)
+@router.post(
+    "/change-email",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            400: ["EMAIL_UNCHANGED"],
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
+            409: ["EMAIL_ALREADY_EXISTS"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("3/hour", key_func=get_user_key)
 async def change_email(
     request: Request,
@@ -373,7 +447,19 @@ async def change_email(
     return OkResponse()
 
 
-@router.post("/resend-verification", response_model=OkResponse)
+@router.post(
+    "/resend-verification",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            400: ["ALREADY_VERIFIED"],
+            401: BEARER_TOKEN_ERRORS,
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("3/hour", key_func=get_user_key)
 async def resend_verification(
     request: Request,
@@ -400,7 +486,19 @@ async def resend_verification(
     return OkResponse()
 
 
-@router.post("/change-password", response_model=OkResponse)
+@router.post(
+    "/change-password",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_CURRENT_PASSWORD"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("10/minute")
 async def change_password(
     request: Request,
@@ -419,7 +517,18 @@ async def change_password(
     return OkResponse()
 
 
-@router.post("/logout", response_model=OkResponse)
+@router.post(
+    "/logout",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            401: BEARER_TOKEN_ERRORS,
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("10/minute")
 async def logout(
     request: Request,
@@ -437,7 +546,19 @@ async def logout(
     return OkResponse()
 
 
-@router.delete("/account", response_model=OkResponse)
+@router.delete(
+    "/account",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            401: [*BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("60/minute", key_func=get_user_key)
 async def delete_account(
     request: Request,
@@ -461,7 +582,18 @@ async def delete_account(
     return OkResponse()
 
 
-@router.post("/request-reset", response_model=OkResponse)
+@router.post(
+    "/request-reset",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("1/minute")
 async def request_reset(
     request: Request,
@@ -498,7 +630,19 @@ async def request_reset(
     return OkResponse()
 
 
-@router.post("/reset-password", response_model=OkResponse)
+@router.post(
+    "/reset-password",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            401: ["INVALID_RESET_CODE"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED", "TOO_MANY_ATTEMPTS"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("10/minute")
 async def reset_password(
     request: Request,
@@ -532,7 +676,18 @@ async def reset_password(
     return OkResponse()
 
 
-@router.post("/search-login", response_model=SearchLoginResponse)
+@router.post(
+    "/search-login",
+    response_model=SearchLoginResponse,
+    responses=responses_for(
+        {
+            401: ["INVALID_CREDENTIALS"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+        }
+    ),
+)
 @limiter.limit("5/minute")
 async def search_login_endpoint(
     request: Request,

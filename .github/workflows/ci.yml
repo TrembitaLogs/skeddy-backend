@@ -29,6 +29,9 @@ jobs:
       - name: Ruff format
         run: uv run ruff format --check .
 
+      - name: OpenAPI error-response docs
+        run: uv run python scripts/check_openapi_errors.py
+
   type-check:
     runs-on: ubuntu-latest
     steps:

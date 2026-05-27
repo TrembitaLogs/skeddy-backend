@@ -9,6 +9,7 @@ from app.database import get_db
 from app.dependencies.auth import get_current_user
 from app.middleware.rate_limiter import get_user_key, limiter
 from app.models.user import User
+from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.schemas.profile import UpdateProfileRequest, UpdateProfileResponse
 
 logger = logging.getLogger(__name__)
@@ -16,7 +17,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/profile", tags=["profile"])
 
 
-@router.patch("", response_model=UpdateProfileResponse)
+@router.patch(
+    "",
+    response_model=UpdateProfileResponse,
+    responses=responses_for(
+        {
+            401: BEARER_TOKEN_ERRORS,
+            409: ["PHONE_ALREADY_EXISTS"],
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("30/minute", key_func=get_user_key)
 async def update_profile(
     request: Request,

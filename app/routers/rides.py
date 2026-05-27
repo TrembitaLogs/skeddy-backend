@@ -13,6 +13,7 @@ from app.middleware.rate_limiter import get_device_key, get_user_key, limiter
 from app.models.paired_device import PairedDevice
 from app.models.user import User
 from app.redis import get_redis
+from app.schemas.errors import BEARER_TOKEN_ERRORS, DEVICE_TOKEN_ERRORS, responses_for
 from app.schemas.rides import (
     CreateRideRequest,
     CreateRideResponse,
@@ -37,7 +38,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["rides"])
 
 
-@router.post("/rides", response_model=CreateRideResponse, status_code=201)
+@router.post(
+    "/rides",
+    response_model=CreateRideResponse,
+    status_code=201,
+    responses=responses_for(
+        {
+            401: DEVICE_TOKEN_ERRORS,
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+        }
+    ),
+)
 @limiter.limit("30/minute", key_func=get_device_key)
 async def create_ride_endpoint(
     request: Request,
@@ -117,7 +130,19 @@ async def create_ride_endpoint(
     return CreateRideResponse(ride_id=ride.id)
 
 
-@router.get("/rides/events", response_model=EventsListResponse)
+@router.get(
+    "/rides/events",
+    response_model=EventsListResponse,
+    responses=responses_for(
+        {
+            400: ["INVALID_CURSOR", "INVALID_SINCE"],
+            401: BEARER_TOKEN_ERRORS,
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("60/minute", key_func=get_user_key)
 async def get_ride_events(
     request: Request,

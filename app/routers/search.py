@@ -11,6 +11,7 @@ from app.models.paired_device import PairedDevice
 from app.models.user import User
 from app.redis import get_redis
 from app.schemas.auth import OkResponse
+from app.schemas.errors import BEARER_TOKEN_ERRORS, DEVICE_TOKEN_ERRORS, responses_for
 from app.schemas.search import (
     DeviceOverrideRequest,
     SearchStatusResponse,
@@ -25,7 +26,20 @@ from app.services.search_service import get_search_status_with_device, set_searc
 router = APIRouter(prefix="/search", tags=["search"])
 
 
-@router.post("/start", response_model=OkResponse)
+@router.post(
+    "/start",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            400: ["NO_PAIRED_DEVICE"],
+            401: BEARER_TOKEN_ERRORS,
+            403: ["EMAIL_NOT_VERIFIED", "INSUFFICIENT_CREDITS"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("60/minute", key_func=get_user_key)
 async def start_search(
     request: Request,
@@ -47,7 +61,18 @@ async def start_search(
     return OkResponse()
 
 
-@router.post("/stop", response_model=OkResponse)
+@router.post(
+    "/stop",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            401: BEARER_TOKEN_ERRORS,
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("60/minute", key_func=get_user_key)
 async def stop_search(
     request: Request,
@@ -61,7 +86,18 @@ async def stop_search(
     return OkResponse()
 
 
-@router.get("/status", response_model=SearchStatusResponse)
+@router.get(
+    "/status",
+    response_model=SearchStatusResponse,
+    responses=responses_for(
+        {
+            401: BEARER_TOKEN_ERRORS,
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+            503: ["SERVICE_UNAVAILABLE"],
+        }
+    ),
+)
 @limiter.limit("60/minute", key_func=get_user_key)
 async def get_status(
     request: Request,
@@ -96,7 +132,18 @@ async def get_status(
     )
 
 
-@router.post("/device-override", response_model=OkResponse)
+@router.post(
+    "/device-override",
+    response_model=OkResponse,
+    responses=responses_for(
+        {
+            401: DEVICE_TOKEN_ERRORS,
+            422: ["VALIDATION_ERROR"],
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+        }
+    ),
+)
 @limiter.limit("60/minute", key_func=get_device_key)
 async def device_override(
     request: Request,

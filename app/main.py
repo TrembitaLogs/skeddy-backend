@@ -34,6 +34,7 @@ from app.routers.ping import router as ping_router
 from app.routers.profile import router as profile_router
 from app.routers.rides import router as rides_router
 from app.routers.search import router as search_router
+from app.schemas.errors import responses_for
 from app.services.fcm_service import initialize_firebase
 from app.tasks.balance_reconciliation import run_balance_reconciliation
 from app.tasks.cluster_manager import run_cluster_manager
@@ -151,7 +152,15 @@ app.add_middleware(RequestIdMiddleware)
 setup_rate_limiter(app)
 
 
-@app.get("/health")
+@app.get(
+    "/health",
+    responses=responses_for(
+        {
+            429: ["RATE_LIMIT_EXCEEDED"],
+            500: ["INTERNAL_ERROR"],
+        }
+    ),
+)
 @limiter.limit("30/minute")
 async def health_check(
     request: Request,
