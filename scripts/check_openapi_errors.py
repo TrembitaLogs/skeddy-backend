@@ -33,6 +33,39 @@ DEPENDENCY_STATUSES: dict[str, set[int]] = {
     "verify_device": {401},
 }
 
+# Codes that may appear in `responses=responses_for(...)` without a matching
+# `raise HTTPException(detail=...)` in the same handler, because they are
+# raised by dependencies, framework hooks, slowapi, or service-layer helpers
+# that this handler delegates to. The "reverse check" skips these.
+ALLOWED_DOCUMENTED_WITHOUT_RAISE: set[str] = {
+    # FastAPI / middleware / global handlers
+    "VALIDATION_ERROR",
+    "INTERNAL_ERROR",
+    "RATE_LIMIT_EXCEEDED",
+    # app/dependencies/auth.py — get_current_user
+    "INVALID_OR_EXPIRED_TOKEN",
+    "INVALID_TOKEN_PAYLOAD",
+    "TOKEN_REVOKED",
+    "USER_NOT_FOUND",
+    "SERVICE_UNAVAILABLE",
+    # app/dependencies/device_auth.py — verify_device
+    "INVALID_DEVICE_TOKEN",
+    "DEVICE_TOKEN_EXPIRED",
+    # app/services/auth_service.py — check_account_lockout / _verify_code
+    "ACCOUNT_LOCKED",
+    "TOO_MANY_ATTEMPTS",
+    "INVALID_VERIFICATION_CODE",
+    "INVALID_RESET_CODE",
+    # app/services/auth_service.py — refresh_tokens
+    "INVALID_REFRESH_TOKEN",
+    "REFRESH_TOKEN_EXPIRED",
+    # app/services/ping_service/schedule.py
+    "INVALID_TIMEZONE",
+    "INVALID_TIME_FORMAT",
+    # app/services/pairing_service.py — search_login (used by /auth/search-login)
+    "INVALID_CREDENTIALS",
+}
+
 
 def _load_error_messages() -> set[str]:
     """Parse app/schemas/errors.py with AST and return the keys of ERROR_MESSAGES.
@@ -76,12 +109,14 @@ class Finding:
     missing_statuses: set[int] = field(default_factory=set)
     missing_codes_at_status: dict[int, set[str]] = field(default_factory=dict)
     codes_missing_from_messages: set[str] = field(default_factory=set)
+    stale_codes_at_status: dict[int, set[str]] = field(default_factory=dict)
 
     def is_empty(self) -> bool:
         return (
             not self.missing_statuses
             and not self.missing_codes_at_status
             and not self.codes_missing_from_messages
+            and not self.stale_codes_at_status
         )
 
     def format(self) -> str:
@@ -98,6 +133,12 @@ class Finding:
             lines.append(
                 f"  - code {code} not in ERROR_MESSAGES "
                 f"(add user-facing string to app/schemas/errors.py:ERROR_MESSAGES)"
+            )
+        for status, codes in sorted(self.stale_codes_at_status.items()):
+            lines.append(
+                f"  - status {status}: stale code(s) {', '.join(sorted(codes))} "
+                f"documented but no raise HTTPException(detail=...) found "
+                f"(remove from responses_for() or restore the raise)"
             )
         return "\n".join(lines)
 
@@ -243,13 +284,20 @@ def _raises_in_body(
                 and isinstance(kw.value.value, int)
             ):
                 status = kw.value.value
-            elif (
-                kw.arg == "detail"
-                and isinstance(kw.value, ast.Constant)
-                and isinstance(kw.value.value, str)
-            ):
-                detail = kw.value.value
-                # dict-detail and dynamic detail are ignored at code level
+            elif kw.arg == "detail":
+                if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    detail = kw.value.value
+                elif isinstance(kw.value, ast.Dict):
+                    # {"code": "X", "message": "..."} form (used by /rides/events)
+                    for dk, dv in zip(kw.value.keys, kw.value.values, strict=False):
+                        if (
+                            isinstance(dk, ast.Constant)
+                            and dk.value == "code"
+                            and isinstance(dv, ast.Constant)
+                            and isinstance(dv.value, str)
+                        ):
+                            detail = dv.value
+                            break
         if status is None and call.args:
             first = call.args[0]
             if isinstance(first, ast.Constant) and isinstance(first.value, int):
@@ -293,6 +341,23 @@ def _has_rate_limit_decorator(decorators: list[ast.expr]) -> bool:
     return False
 
 
+def _collect_file_level_raises(tree: ast.Module) -> dict[int, set[str]]:
+    """All raise HTTPException across every function in the file.
+
+    Used by the reverse check: a code documented at the route decorator might
+    be raised in a helper function (e.g. `_verify_with_google_play()` in
+    credits.py) rather than directly inside the route handler — file-level
+    scan picks those up.
+    """
+    out: dict[int, set[str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
+            continue
+        for status, codes in _raises_in_body(node).items():
+            out.setdefault(status, set()).update(codes)
+    return out
+
+
 def find_missing_in_source(source: str, *, path: Path | None = None) -> list[Finding]:
     """Analyze one file's source. Used by both CLI and tests."""
     p = path or Path("<inline>")
@@ -302,6 +367,8 @@ def find_missing_in_source(source: str, *, path: Path | None = None) -> list[Fin
     except SyntaxError as e:
         print(f"{p}: parse error {e}", file=sys.stderr)
         return findings
+
+    file_raises = _collect_file_level_raises(tree)
 
     for node in ast.walk(tree):
         if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
@@ -337,6 +404,22 @@ def find_missing_in_source(source: str, *, path: Path | None = None) -> list[Fin
         for status in dep_statuses:
             if status not in route.documented:
                 finding.missing_statuses.add(status)
+
+        # Reverse check: code documented in responses_for() but never raised
+        # anywhere in this file — likely stale leftover after a refactor.
+        # We use file-level raises (not just handler body) because purchase
+        # delegates to _verify_with_google_play() etc.
+        for status, documented_codes in route.documented.items():
+            handler_raised = raised.get(status, set())
+            file_raised = file_raises.get(status, set())
+            for code in documented_codes:
+                if code.startswith("<from "):
+                    continue  # placeholder reference like *BEARER_TOKEN_ERRORS
+                if code in handler_raised or code in file_raised:
+                    continue
+                if code in ALLOWED_DOCUMENTED_WITHOUT_RAISE:
+                    continue
+                finding.stale_codes_at_status.setdefault(status, set()).add(code)
 
         if not finding.is_empty():
             findings.append(finding)

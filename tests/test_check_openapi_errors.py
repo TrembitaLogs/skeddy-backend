@@ -151,6 +151,92 @@ def test_finds_code_missing_from_error_messages(monkeypatch) -> None:
     ), findings
 
 
+def test_finds_stale_code_in_responses_for(monkeypatch) -> None:
+    """Code documented in responses_for() but no raise → reported as stale."""
+    import scripts.check_openapi_errors as mod
+
+    monkeypatch.setattr(mod, "_ERROR_MESSAGES_KEYS", {"REAL", "STALE"})
+    src = textwrap.dedent(
+        """
+        from fastapi import APIRouter, HTTPException
+        from app.schemas.errors import responses_for
+        router = APIRouter()
+
+        @router.post("/x", responses=responses_for({400: ["REAL", "STALE"]}))
+        async def x():
+            raise HTTPException(status_code=400, detail="REAL")
+        """
+    )
+    findings = mod.find_missing_in_source(src)
+    assert any(
+        f.endpoint == "POST /x" and "STALE" in f.stale_codes_at_status.get(400, set())
+        for f in findings
+    ), findings
+
+
+def test_reverse_check_picks_up_helper_function_raises(monkeypatch) -> None:
+    """Code raised in a helper function (same file) doesn't count as stale."""
+    import scripts.check_openapi_errors as mod
+
+    monkeypatch.setattr(mod, "_ERROR_MESSAGES_KEYS", {"HELPER_CODE"})
+    src = textwrap.dedent(
+        """
+        from fastapi import APIRouter, HTTPException
+        from app.schemas.errors import responses_for
+        router = APIRouter()
+
+        def _helper():
+            raise HTTPException(status_code=400, detail="HELPER_CODE")
+
+        @router.post("/x", responses=responses_for({400: ["HELPER_CODE"]}))
+        async def x():
+            _helper()
+        """
+    )
+    findings = mod.find_missing_in_source(src)
+    assert findings == [], findings
+
+
+def test_reverse_check_picks_up_dict_detail(monkeypatch) -> None:
+    """raise HTTPException(detail={'code': 'X'}) counts as raised X."""
+    import scripts.check_openapi_errors as mod
+
+    monkeypatch.setattr(mod, "_ERROR_MESSAGES_KEYS", {"INVALID_CURSOR"})
+    src = textwrap.dedent(
+        """
+        from fastapi import APIRouter, HTTPException
+        from app.schemas.errors import responses_for
+        router = APIRouter()
+
+        @router.get("/x", responses=responses_for({400: ["INVALID_CURSOR"]}))
+        async def x():
+            raise HTTPException(status_code=400, detail={"code": "INVALID_CURSOR", "message": "x"})
+        """
+    )
+    findings = mod.find_missing_in_source(src)
+    assert findings == [], findings
+
+
+def test_whitelist_codes_dont_trigger_stale_warning(monkeypatch) -> None:
+    """Codes in ALLOWED_DOCUMENTED_WITHOUT_RAISE (from deps/services) pass."""
+    import scripts.check_openapi_errors as mod
+
+    monkeypatch.setattr(mod, "_ERROR_MESSAGES_KEYS", {"RATE_LIMIT_EXCEEDED"})
+    src = textwrap.dedent(
+        """
+        from fastapi import APIRouter, HTTPException
+        from app.schemas.errors import responses_for
+        router = APIRouter()
+
+        @router.get("/x", responses=responses_for({429: ["RATE_LIMIT_EXCEEDED"]}))
+        async def x():
+            pass
+        """
+    )
+    findings = mod.find_missing_in_source(src)
+    assert findings == [], findings
+
+
 def test_get_current_user_dependency_implies_401(tmp_path: Path) -> None:
     """Handler using Depends(get_current_user) must document 401."""
     src = textwrap.dedent(
