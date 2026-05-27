@@ -1,0 +1,87 @@
+"""Integration test: every endpoint declares all expected error responses in OpenAPI.
+
+Reads the generated OpenAPI schema (the same one Swagger UI consumes at
+/admin/api-docs) and asserts each path declares the right status codes.
+"""
+
+import pytest
+
+from app.main import app
+
+# {path: {method: {expected_status_codes}}}
+EXPECTED_RESPONSES: dict[str, dict[str, set[str]]] = {
+    # ── auth.py — public auth flows ──────────────────────────────────────
+    "/api/v1/auth/register": {
+        "post": {"201", "409", "422", "429", "500"},
+    },
+    "/api/v1/auth/login": {
+        "post": {"200", "401", "422", "429", "500"},
+    },
+    "/api/v1/auth/refresh": {
+        "post": {"200", "401", "422", "429", "500"},
+    },
+    # ── auth.py — bearer-protected ───────────────────────────────────────
+    "/api/v1/auth/me": {
+        "get": {"200", "401", "429", "500", "503"},
+    },
+    "/api/v1/auth/verify-email": {
+        "post": {"200", "400", "401", "409", "422", "429", "500", "503"},
+    },
+    "/api/v1/auth/change-email": {
+        "post": {"200", "400", "401", "409", "422", "429", "500", "503"},
+    },
+    "/api/v1/auth/resend-verification": {
+        "post": {"200", "400", "401", "429", "500", "503"},
+    },
+    "/api/v1/auth/change-password": {
+        "post": {"200", "401", "422", "429", "500", "503"},
+    },
+    "/api/v1/auth/logout": {
+        "post": {"200", "401", "429", "500", "503"},
+    },
+    "/api/v1/auth/account": {
+        "delete": {"200", "401", "422", "429", "500", "503"},
+    },
+    # ── auth.py — public reset + search-login ────────────────────────────
+    "/api/v1/auth/request-reset": {
+        "post": {"200", "422", "429", "500", "503"},
+    },
+    "/api/v1/auth/reset-password": {
+        "post": {"200", "401", "422", "429", "500", "503"},
+    },
+    "/api/v1/auth/search-login": {
+        "post": {"200", "401", "422", "429", "500"},
+    },
+}
+
+
+@pytest.fixture(scope="module")
+def openapi_schema() -> dict:
+    return app.openapi()
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "expected"),
+    [
+        (path, method, expected)
+        for path, methods in EXPECTED_RESPONSES.items()
+        for method, expected in methods.items()
+    ],
+)
+def test_endpoint_declares_all_expected_status_codes(
+    openapi_schema: dict, path: str, method: str, expected: set[str]
+) -> None:
+    actual = set(openapi_schema["paths"][path][method]["responses"].keys())
+    missing = expected - actual
+    assert not missing, f"{method.upper()} {path} missing responses: {missing}"
+
+
+def test_error_examples_use_envelope_shape(openapi_schema: dict) -> None:
+    """At least one error response must include the {"error":{"code","message"}} envelope."""
+    examples = openapi_schema["paths"]["/api/v1/auth/login"]["post"]["responses"]["401"][
+        "content"
+    ]["application/json"]["examples"]
+    first = next(iter(examples.values()))
+    assert "error" in first["value"]
+    assert "code" in first["value"]["error"]
+    assert "message" in first["value"]["error"]
