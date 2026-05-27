@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ROUTERS_DIR = ROOT / "app" / "routers"
 MAIN_PY = ROOT / "app" / "main.py"
+ERRORS_PY = ROOT / "app" / "schemas" / "errors.py"
 
 # Dependency callable name → set of status codes it can raise on its own.
 # Keep in sync with app/dependencies/*.py.
@@ -33,15 +34,55 @@ DEPENDENCY_STATUSES: dict[str, set[int]] = {
 }
 
 
+def _load_error_messages() -> set[str]:
+    """Parse app/schemas/errors.py with AST and return the keys of ERROR_MESSAGES.
+
+    We don't import the module to avoid pulling in Pydantic / FastAPI deps from
+    the linter — keeps the checker fast and importable in any environment.
+    """
+    if not ERRORS_PY.exists():
+        return set()
+    tree = ast.parse(ERRORS_PY.read_text())
+    for node in ast.walk(tree):
+        # Match both `X = {...}` (Assign) and `X: T = {...}` (AnnAssign forms).
+        target: ast.expr | None = None
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            value = node.value
+        elif isinstance(node, ast.AnnAssign):
+            target = node.target
+            value = node.value
+        if (
+            isinstance(target, ast.Name)
+            and target.id == "ERROR_MESSAGES"
+            and isinstance(value, ast.Dict)
+        ):
+            return {
+                k.value
+                for k in value.keys
+                if isinstance(k, ast.Constant) and isinstance(k.value, str)
+            }
+    return set()
+
+
+_ERROR_MESSAGES_KEYS = _load_error_messages()
+
+
 @dataclass
 class Finding:
     file: Path
     endpoint: str
     missing_statuses: set[int] = field(default_factory=set)
     missing_codes_at_status: dict[int, set[str]] = field(default_factory=dict)
+    codes_missing_from_messages: set[str] = field(default_factory=set)
 
     def is_empty(self) -> bool:
-        return not self.missing_statuses and not self.missing_codes_at_status
+        return (
+            not self.missing_statuses
+            and not self.missing_codes_at_status
+            and not self.codes_missing_from_messages
+        )
 
     def format(self) -> str:
         try:
@@ -53,6 +94,11 @@ class Finding:
             lines.append(f"  - missing status {s} in responses=...")
         for status, codes in sorted(self.missing_codes_at_status.items()):
             lines.append(f"  - status {status}: missing example for {', '.join(sorted(codes))}")
+        for code in sorted(self.codes_missing_from_messages):
+            lines.append(
+                f"  - code {code} not in ERROR_MESSAGES "
+                f"(add user-facing string to app/schemas/errors.py:ERROR_MESSAGES)"
+            )
         return "\n".join(lines)
 
 
@@ -274,14 +320,20 @@ def find_missing_in_source(source: str, *, path: Path | None = None) -> list[Fin
                 finding.missing_statuses.add(status)
             else:
                 documented_codes = route.documented[status]
-                # If the documented set contains a placeholder like "<from _BEARER_TOKEN_ERRORS>",
+                # If the documented set contains a placeholder like "<from BEARER_TOKEN_ERRORS>",
                 # we can't tell if a specific code is missing — skip that check.
                 has_placeholder = any(c.startswith("<from ") for c in documented_codes)
-                if has_placeholder:
-                    continue
-                missing_codes = codes - documented_codes
-                if missing_codes:
-                    finding.missing_codes_at_status[status] = missing_codes
+                if not has_placeholder:
+                    missing_codes = codes - documented_codes
+                    if missing_codes:
+                        finding.missing_codes_at_status[status] = missing_codes
+            # Verify each raised code has a user-facing string in ERROR_MESSAGES.
+            # Only check when we have a populated registry (skips for tests that
+            # patch the source through a different path).
+            if _ERROR_MESSAGES_KEYS:
+                for code in codes:
+                    if code not in _ERROR_MESSAGES_KEYS:
+                        finding.codes_missing_from_messages.add(code)
         for status in dep_statuses:
             if status not in route.documented:
                 finding.missing_statuses.add(status)

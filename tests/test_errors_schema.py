@@ -2,6 +2,7 @@
 
 from app.schemas.errors import (
     ERROR_DESCRIPTIONS,
+    ERROR_MESSAGES,
     ErrorDetail,
     ErrorResponse,
     ValidationErrorResponse,
@@ -109,3 +110,38 @@ def test_error_descriptions_covers_all_known_codes():
     ]
     missing = [c for c in must_have if c not in ERROR_DESCRIPTIONS]
     assert not missing, f"Missing descriptions for: {missing}"
+
+
+def test_error_messages_and_descriptions_share_same_keys():
+    """ERROR_MESSAGES (server output) and ERROR_DESCRIPTIONS (docs) must stay aligned.
+
+    Otherwise a Swagger example might reference a code with no real server
+    message, or a server can return a code that has no docs.
+    """
+    msg_keys = set(ERROR_MESSAGES)
+    desc_keys = set(ERROR_DESCRIPTIONS)
+    assert msg_keys == desc_keys, (
+        f"in messages but not descriptions: {msg_keys - desc_keys}; "
+        f"in descriptions but not messages: {desc_keys - msg_keys}"
+    )
+
+
+def test_example_message_matches_real_server_output():
+    """build_error_response value.message must equal ERROR_MESSAGES[code].
+
+    This is the key invariant: what Swagger UI shows in 'Example Value' must
+    be the exact string the server returns. Otherwise frontends are misled.
+    """
+    spec = build_error_response(["INVALID_CREDENTIALS", "EMAIL_ALREADY_EXISTS"])
+    examples = spec["content"]["application/json"]["examples"]
+    for code in ["INVALID_CREDENTIALS", "EMAIL_ALREADY_EXISTS"]:
+        assert examples[code]["value"]["error"]["message"] == ERROR_MESSAGES[code], (
+            f"{code} example mismatch with ERROR_MESSAGES"
+        )
+
+
+def test_re_export_compatibility_via_error_handler():
+    """app.middleware.error_handler still exports ERROR_MESSAGES for back-compat."""
+    from app.middleware.error_handler import ERROR_MESSAGES as RE_EXPORT
+
+    assert RE_EXPORT is ERROR_MESSAGES

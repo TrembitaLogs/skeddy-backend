@@ -34,8 +34,64 @@ class ValidationErrorResponse(BaseModel):
     error: ValidationErrorContent
 
 
-# Frontend-facing descriptions for each error code. Mirrors ERROR_MESSAGES in
-# app/middleware/error_handler.py but tuned for API docs.
+# Short user-facing messages — these are the EXACT strings the server returns
+# in HTTPException responses. Imported by app/middleware/error_handler.py so
+# there is one source of truth: Swagger UI examples match real server output.
+ERROR_MESSAGES: dict[str, str] = {
+    # Auth — credentials & tokens
+    "INVALID_CREDENTIALS": "Invalid email or password",
+    "INVALID_OR_EXPIRED_TOKEN": "Invalid or expired token",
+    "INVALID_TOKEN_PAYLOAD": "Invalid token payload",
+    "TOKEN_REVOKED": "Token has been revoked",
+    "USER_NOT_FOUND": "User not found",
+    "INVALID_REFRESH_TOKEN": "Invalid refresh token",
+    "REFRESH_TOKEN_EXPIRED": "Refresh token has expired",
+    "INVALID_CURRENT_PASSWORD": "Invalid current password",
+    # Auth — verification / reset codes
+    "INVALID_VERIFICATION_CODE": "Invalid or expired verification code",
+    "INVALID_RESET_CODE": "Invalid or expired reset code",
+    "ALREADY_VERIFIED": "Email already verified",
+    "TOO_MANY_ATTEMPTS": "Too many attempts, please wait before retrying",
+    "ACCOUNT_LOCKED": "Account temporarily locked due to failed login attempts",
+    # Auth — email change
+    "EMAIL_UNCHANGED": "New email is the same as the current email",
+    "EMAIL_ALREADY_EXISTS": "Email is already registered",
+    "PHONE_ALREADY_EXISTS": "Phone number is already registered",
+    # Device & pairing
+    "INVALID_DEVICE_TOKEN": "Invalid device token",
+    "DEVICE_TOKEN_EXPIRED": "Device token has expired",
+    "DEVICE_NOT_PAIRED": "Device is not paired",
+    "INVALID_OR_EXPIRED_CODE": "Invalid or expired pairing code",
+    "PAIRING_CODE_EXPIRED": "Pairing code has expired",
+    "PAIRING_CODE_USED": "Pairing code already used",
+    # Search / app
+    "EMAIL_NOT_VERIFIED": "Please verify your email to start searching",
+    "INSUFFICIENT_CREDITS": "Insufficient credits to start searching",
+    "NO_PAIRED_DEVICE": "No paired device found",
+    # Rides
+    "INVALID_CURSOR": "Invalid cursor format",
+    "INVALID_SINCE": "Invalid since format, expected ISO 8601 datetime",
+    # Credits / billing
+    "UNKNOWN_PRODUCT": "Unknown product ID",
+    "INVALID_PRODUCT_CONFIG": "Invalid product configuration",
+    "INVALID_PURCHASE_TOKEN": "Invalid Google Play purchase token",
+    "ORDER_STATE_CONFLICT": "Order state conflict, retry safe",
+    "ALREADY_RESTORED": "Purchase already restored",
+    "NO_MATCH": "No matching purchase found",
+    # Schedule / ping
+    "INVALID_TIMEZONE": "Invalid IANA timezone identifier",
+    "INVALID_TIME_FORMAT": "Invalid time format, expected HH:MM",
+    # Validation / rate limiting / service
+    "VALIDATION_ERROR": "Invalid request data",
+    "UNSUPPORTED_MEDIA_TYPE": "Content-Type must be application/json",
+    "RATE_LIMIT_EXCEEDED": "Rate limit exceeded",
+    "SERVICE_UNAVAILABLE": "Service temporarily unavailable",
+    "INTERNAL_ERROR": "Internal server error",
+}
+
+
+# Developer-facing descriptions used as `summary` in Swagger UI dropdowns.
+# These are longer and explain WHEN the error fires, not what the user sees.
 ERROR_DESCRIPTIONS: dict[str, str] = {
     # Auth — credentials & tokens
     "INVALID_CREDENTIALS": "Email/password (or device credentials) did not match any account.",
@@ -115,10 +171,11 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
 
 
 def _example_payload(code: str) -> dict[str, Any]:
+    """Build the example response body — message matches real server output."""
     return {
         "error": {
             "code": code,
-            "message": ERROR_DESCRIPTIONS.get(code, code),
+            "message": ERROR_MESSAGES.get(code, code),
         }
     }
 

@@ -14,50 +14,14 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from app.middleware.request_id import request_id_ctx
+from app.schemas.errors import ERROR_MESSAGES
 
 logger = logging.getLogger(__name__)
 
-# Error code -> human-readable message mapping (per API Contract).
-# Clients use `code` for localization; `message` is a fallback for debugging.
-ERROR_MESSAGES: dict[str, str] = {
-    # Auth
-    "INVALID_CREDENTIALS": "Invalid email or password",
-    "INVALID_OR_EXPIRED_TOKEN": "Invalid or expired token",
-    "INVALID_TOKEN_PAYLOAD": "Invalid token payload",
-    "INVALID_RESET_CODE": "Invalid or expired reset code",
-    "INVALID_VERIFICATION_CODE": "Invalid or expired verification code",
-    "ALREADY_VERIFIED": "Email already verified",
-    "INVALID_REFRESH_TOKEN": "Invalid refresh token",
-    "REFRESH_TOKEN_EXPIRED": "Refresh token has expired",
-    "INVALID_CURRENT_PASSWORD": "Invalid current password",
-    "USER_NOT_FOUND": "User not found",
-    # Device
-    "INVALID_DEVICE_TOKEN": "Invalid device token",
-    "DEVICE_NOT_PAIRED": "Device is not paired",
-    # Pairing
-    "INVALID_OR_EXPIRED_CODE": "Invalid or expired pairing code",
-    "PAIRING_CODE_EXPIRED": "Pairing code has expired",
-    "PAIRING_CODE_USED": "Pairing code already used",
-    # Conflict
-    "EMAIL_ALREADY_EXISTS": "Email is already registered",
-    "PHONE_ALREADY_EXISTS": "Phone number is already registered",
-    # Validation
-    "INVALID_TIMEZONE": "Invalid IANA timezone identifier",
-    "VALIDATION_ERROR": "Invalid request data",
-    "UNSUPPORTED_MEDIA_TYPE": "Content-Type must be application/json",
-    # Resource
-    "NO_PAIRED_DEVICE": "No paired device found",
-    "EMAIL_NOT_VERIFIED": "Please verify your email to start searching",
-    # Credits / Billing
-    "INSUFFICIENT_CREDITS": "Insufficient credits to start searching",
-    "UNKNOWN_PRODUCT": "Unknown product ID",
-    "INVALID_PURCHASE_TOKEN": "Invalid Google Play purchase token",
-    # Rate limiting
-    "RATE_LIMIT_EXCEEDED": "Rate limit exceeded",
-    # Service
-    "SERVICE_UNAVAILABLE": "Service temporarily unavailable",
-    "INTERNAL_ERROR": "Internal server error",
-}
+# ERROR_MESSAGES is re-exported here for backwards compatibility with any
+# callers that import it from this module. The canonical source is
+# app/schemas/errors.py.
+__all__ = ["ERROR_MESSAGES", "register_exception_handlers"]
 
 
 def _extract_error_info(detail: Any) -> tuple[str, str]:

@@ -72,8 +72,11 @@ def test_recognizes_responses_for_helper(tmp_path: Path) -> None:
     assert findings == [], findings
 
 
-def test_passes_when_everything_matches(tmp_path: Path) -> None:
-    """Happy path: every raise is documented."""
+def test_passes_when_everything_matches(monkeypatch) -> None:
+    """Happy path: every raise is documented and every code is in ERROR_MESSAGES."""
+    import scripts.check_openapi_errors as mod
+
+    monkeypatch.setattr(mod, "_ERROR_MESSAGES_KEYS", {"BAD", "DUP"})
     src = textwrap.dedent(
         """
         from fastapi import APIRouter, HTTPException
@@ -86,7 +89,7 @@ def test_passes_when_everything_matches(tmp_path: Path) -> None:
             raise HTTPException(status_code=409, detail="DUP")
         """
     )
-    findings = find_missing_in_source(src)
+    findings = mod.find_missing_in_source(src)
     assert findings == [], findings
 
 
@@ -122,6 +125,30 @@ def test_skips_plain_english_detail(tmp_path: Path) -> None:
     )
     findings = find_missing_in_source(src)
     assert findings == [], findings
+
+
+def test_finds_code_missing_from_error_messages(monkeypatch) -> None:
+    """raise HTTPException(detail='NEW_UNKNOWN') without an ERROR_MESSAGES entry → reported."""
+    import scripts.check_openapi_errors as mod
+
+    # Patch the registry to a known set so the test is deterministic
+    monkeypatch.setattr(mod, "_ERROR_MESSAGES_KEYS", {"KNOWN_CODE"})
+    src = textwrap.dedent(
+        """
+        from fastapi import APIRouter, HTTPException
+        from app.schemas.errors import responses_for
+        router = APIRouter()
+
+        @router.post("/x", responses=responses_for({400: ["NEW_UNKNOWN"]}))
+        async def x():
+            raise HTTPException(status_code=400, detail="NEW_UNKNOWN")
+        """
+    )
+    findings = mod.find_missing_in_source(src)
+    assert any(
+        f.endpoint == "POST /x" and "NEW_UNKNOWN" in f.codes_missing_from_messages
+        for f in findings
+    ), findings
 
 
 def test_get_current_user_dependency_implies_401(tmp_path: Path) -> None:
