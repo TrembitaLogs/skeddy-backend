@@ -1,6 +1,10 @@
 """Integration tests for Admin ModelAdmin views."""
 
+import uuid
+from unittest.mock import AsyncMock
+
 import pytest
+from redis.exceptions import RedisError
 
 from app.admin.views import (
     AcceptFailureAdmin,
@@ -11,6 +15,7 @@ from app.admin.views import (
     SearchStatusAdmin,
     UserAdmin,
 )
+from app.models.user import User
 
 
 class TestUserAdmin:
@@ -50,6 +55,51 @@ class TestUserAdmin:
         assert "search_status" in excluded
         assert "rides" in excluded
         assert "accept_failures" in excluded
+
+    @pytest.mark.asyncio
+    async def test_before_model_delete_clears_email_keyed_redis_keys(self, monkeypatch):
+        """Deleting a user from admin must drop login_attempts:{email} and
+        reset_code:{email} so a re-registered user with the same email starts clean.
+        """
+        import app.redis as redis_mod
+
+        mock_redis = AsyncMock()
+        monkeypatch.setattr(redis_mod, "redis_client", mock_redis)
+
+        user = User(id=uuid.uuid4(), email="gone@example.com", password_hash="x")
+        view = UserAdmin()
+        await view.before_model_delete(user, request=None)
+
+        mock_redis.delete.assert_awaited_once_with(
+            "login_attempts:gone@example.com",
+            "reset_code:gone@example.com",
+        )
+
+    @pytest.mark.asyncio
+    async def test_before_model_delete_survives_redis_error(self, monkeypatch):
+        """A Redis outage must not block the DB DELETE."""
+        import app.redis as redis_mod
+
+        mock_redis = AsyncMock()
+        mock_redis.delete.side_effect = RedisError("boom")
+        monkeypatch.setattr(redis_mod, "redis_client", mock_redis)
+
+        user = User(id=uuid.uuid4(), email="gone@example.com", password_hash="x")
+        view = UserAdmin()
+        # Must NOT raise — admin delete continues even if cleanup fails.
+        await view.before_model_delete(user, request=None)
+
+    @pytest.mark.asyncio
+    async def test_before_model_delete_noop_when_redis_uninitialized(self, monkeypatch):
+        """If app.redis.redis_client is None (early boot), skip silently."""
+        import app.redis as redis_mod
+
+        monkeypatch.setattr(redis_mod, "redis_client", None)
+
+        user = User(id=uuid.uuid4(), email="gone@example.com", password_hash="x")
+        view = UserAdmin()
+        # Must not raise.
+        await view.before_model_delete(user, request=None)
 
 
 class TestPairedDeviceAdmin:

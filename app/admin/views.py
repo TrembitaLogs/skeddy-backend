@@ -195,6 +195,33 @@ class UserAdmin(ModelView, model=User):
             extra={"action": action, "email": model.email},
         )
 
+    async def before_model_delete(self, model: User, request: Request) -> None:
+        """Drop email-keyed Redis state so a future user re-registering with the
+        same email doesn't inherit a partial login-attempts counter or an
+        active password-reset code.
+
+        DB-side cascades cover everything keyed by user_id; this hook covers
+        the two Redis keys keyed by *email* (login_attempts:{email},
+        reset_code:{email}). Best-effort: Redis outage must not block delete.
+        """
+        # Late import + module-attribute access so a live monkeypatch (tests)
+        # or a runtime redis_client swap is honored — mirrors PR #65.
+        import app.redis as redis_mod
+
+        if redis_mod.redis_client is None:
+            return
+        try:
+            await redis_mod.redis_client.delete(
+                f"login_attempts:{model.email}",
+                f"reset_code:{model.email}",
+            )
+        except RedisError:
+            logger.warning(
+                "Failed to clean email-keyed Redis state for deleted user %s",
+                model.id,
+                exc_info=True,
+            )
+
     async def after_model_delete(self, model: User, request: Request) -> None:
         audit_logger.info(
             "Admin user deleted: %s",
