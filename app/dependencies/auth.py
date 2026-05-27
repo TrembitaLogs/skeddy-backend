@@ -16,15 +16,21 @@ from app.services.auth_service import decode_access_token, is_token_blacklisted
 
 logger = logging.getLogger(__name__)
 
-security = HTTPBearer()
+# auto_error=False so we can return the project-standard error envelope
+# ({"error": {"code": "INVALID_OR_EXPIRED_TOKEN", ...}}) when Authorization
+# is missing. With the default (auto_error=True), FastAPI would short-circuit
+# with HTTPException(401, "Not authenticated") before get_current_user runs.
+security = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(require_redis),
 ) -> User:
     """Extract and validate JWT from Authorization header, return the authenticated User."""
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="INVALID_OR_EXPIRED_TOKEN")
     payload = decode_access_token(credentials.credentials)
     if not payload:
         raise HTTPException(status_code=401, detail="INVALID_OR_EXPIRED_TOKEN")

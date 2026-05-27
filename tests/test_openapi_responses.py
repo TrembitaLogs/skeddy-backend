@@ -124,6 +124,23 @@ def test_endpoint_declares_all_expected_status_codes(
     assert not missing, f"{method.upper()} {path} missing responses: {missing}"
 
 
+def test_openapi_servers_reflect_api_base_url(openapi_schema: dict) -> None:
+    """OpenAPI `servers` is populated from API_BASE_URL (or absent in dev).
+
+    Without this, Swagger UI uses the docs host as the API host — i.e. requests
+    from /admin/api-docs go to admin.beta.skeddy.net instead of api.beta.skeddy.net.
+    """
+    from app.config import settings
+
+    if settings.API_BASE_URL:
+        assert openapi_schema["servers"] == [
+            {"url": settings.API_BASE_URL, "description": settings.ENVIRONMENT}
+        ]
+    else:
+        # FastAPI omits `servers` from the schema when the list is empty.
+        assert openapi_schema.get("servers") in (None, [], [{"url": "/"}])
+
+
 def test_error_examples_use_envelope_shape(openapi_schema: dict) -> None:
     """At least one error response must include the {"error":{"code","message"}} envelope."""
     examples = openapi_schema["paths"]["/api/v1/auth/login"]["post"]["responses"]["401"][

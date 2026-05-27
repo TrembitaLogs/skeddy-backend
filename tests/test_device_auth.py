@@ -141,18 +141,20 @@ async def test_verify_device_returned_device_has_accessible_fields(db_session):
 
 
 # Test 2: missing X-Device-Token header -> 422 Validation Error
-async def test_verify_device_missing_token_header_returns_422(app_client):
+async def test_verify_device_missing_token_header_returns_401(app_client):
     response = await app_client.get(
         "/test/device-auth",
         headers={"X-Device-Id": DEVICE_ID},
     )
-    assert response.status_code == 422
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_DEVICE_TOKEN"
 
 
-# Test 3: missing X-Device-Id header -> 422 Validation Error
-async def test_verify_device_missing_device_id_header_returns_422(app_client):
+# Test 3: missing X-Device-Id header -> 401 INVALID_DEVICE_TOKEN
+async def test_verify_device_missing_device_id_header_returns_401(app_client):
     response = await app_client.get(
         "/test/device-auth",
         headers={"X-Device-Token": DEVICE_TOKEN},
     )
-    assert response.status_code == 422
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_DEVICE_TOKEN"
