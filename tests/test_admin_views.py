@@ -101,6 +101,91 @@ class TestUserAdmin:
         # Must not raise.
         await view.before_model_delete(user, request=None)
 
+    # ------------------------------------------------------------------
+    # on_model_change — virtual `password` field handling.
+    #
+    # Regression for the production Sentry 500 when editing a user:
+    #   AttributeError: 'NoneType' object has no attribute 'nullable'
+    #   sqladmin/_queries.py::_set_attributes_async -> `column.nullable`
+    #
+    # scaffold_form() adds a `password` field that is NOT a mapped column
+    # (the real column is `password_hash`). When the edit form is submitted
+    # with the password left blank, sqladmin iterates the submitted data,
+    # looks up a column named "password" (-> None) and crashes on
+    # `column.nullable`. on_model_change must strip the virtual field from
+    # `data` before it reaches that column-mapping step.
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_on_model_change_edit_blank_password_strips_virtual_field(self):
+        """Editing with a blank password removes the virtual 'password' key from
+        `data` and leaves the stored hash untouched."""
+        view = UserAdmin()
+        user = User(id=uuid.uuid4(), email="edit@example.com", password_hash="existing-hash")
+        data = {"email": "edit@example.com", "password": ""}
+
+        await view.on_model_change(data, user, is_created=False, request=None)
+
+        # Virtual field must not leak into the column-mapped data dict.
+        assert "password" not in data
+        # Blank password on edit must NOT change the stored hash.
+        assert user.password_hash == "existing-hash"
+
+    @pytest.mark.asyncio
+    async def test_on_model_change_edit_new_password_hashes_and_strips(self):
+        """Providing a new password on edit hashes it into password_hash and
+        still strips the virtual 'password' key from data."""
+        from app.services.auth_service import verify_password
+
+        view = UserAdmin()
+        user = User(id=uuid.uuid4(), email="edit@example.com", password_hash="old-hash")
+        data = {"email": "edit@example.com", "password": "new-secret-123"}
+
+        await view.on_model_change(data, user, is_created=False, request=None)
+
+        assert "password" not in data
+        assert verify_password("new-secret-123", user.password_hash)
+
+    @pytest.mark.asyncio
+    async def test_on_model_change_create_hashes_and_strips_password(self):
+        """Creating a user hashes the password into password_hash and strips the
+        virtual 'password' key so it never reaches the column mapper."""
+        from app.services.auth_service import verify_password
+
+        view = UserAdmin()
+        user = User(id=uuid.uuid4(), email="new@example.com")
+        data = {"email": "new@example.com", "password": "secret-123"}
+
+        await view.on_model_change(data, user, is_created=True, request=None)
+
+        assert "password" not in data
+        assert verify_password("secret-123", user.password_hash)
+
+    @pytest.mark.asyncio
+    async def test_on_model_change_leaves_no_unmapped_keys(self):
+        """Reproduces the production crash condition: after on_model_change, every
+        key left in `data` must resolve to a real mapped column or relationship.
+
+        sqladmin's _set_attributes_async does ``column = mapper.columns.get(key)``
+        and then ``column.nullable``; any key that is neither a column nor a
+        relationship makes ``column`` None and raises
+        ``AttributeError: 'NoneType' object has no attribute 'nullable'``.
+        The virtual ``password`` field is exactly such a key.
+        """
+        from sqlalchemy import inspect as sa_inspect
+
+        mapper = sa_inspect(User)
+        mapped_keys = set(mapper.columns.keys()) | set(mapper.relationships.keys())
+
+        view = UserAdmin()
+        user = User(id=uuid.uuid4(), email="edit@example.com", password_hash="h")
+        data = {"email": "edit@example.com", "password": ""}
+
+        await view.on_model_change(data, user, is_created=False, request=None)
+
+        unmapped = set(data) - mapped_keys
+        assert not unmapped, f"unmapped form keys would crash sqladmin: {unmapped}"
+
 
 class TestPairedDeviceAdmin:
     """Tests for PairedDeviceAdmin ModelView configuration."""

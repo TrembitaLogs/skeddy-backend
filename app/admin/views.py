@@ -176,10 +176,17 @@ class UserAdmin(ModelView, model=User):
     async def on_model_change(
         self, data: dict[str, Any], model: User, is_created: bool, request: Request
     ) -> None:
-        """Hash password on create; allow optional password update on edit."""
+        """Hash password on create; allow optional password update on edit.
+
+        ``password`` is a virtual form field (added in ``scaffold_form``) with no
+        matching column on ``User``. It must be popped out of ``data`` here so it
+        never reaches sqladmin's column-mapping step, which would otherwise do
+        ``mapper.columns.get("password")`` -> ``None`` and crash on
+        ``column.nullable`` (AttributeError) when the field is submitted blank.
+        """
         from app.services.auth_service import hash_password
 
-        password = data.get("password")
+        password = data.pop("password", None)
         if is_created:
             if not password:
                 raise ValueError("Password is required when creating a user.")
