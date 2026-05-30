@@ -151,13 +151,11 @@ async def register(
         detail = "PHONE_ALREADY_EXISTS" if "phone_number" in str(exc) else "EMAIL_ALREADY_EXISTS"
         raise HTTPException(status_code=409, detail=detail)
 
-    # Send verification email (failure must not break registration)
-    code = generate_six_digit_code()
+    # Send welcome email (failure must not break registration)
     try:
-        await store_verify_code(redis, str(user.id), code)
-        await send_verification_code(body.email, code, user.language, db, redis)
+        await send_welcome_email(body.email, user.language, db, redis)
     except (aiosmtplib.SMTPException, RedisError, OSError):
-        logger.warning("Failed to send verification email for user %s", user.id)
+        logger.warning("Failed to send welcome email for user %s", user.id)
 
     return AuthResponse(user_id=user.id, access_token=access_token, refresh_token=refresh_token)
 
