@@ -151,13 +151,11 @@ async def register(
         detail = "PHONE_ALREADY_EXISTS" if "phone_number" in str(exc) else "EMAIL_ALREADY_EXISTS"
         raise HTTPException(status_code=409, detail=detail)
 
-    # Send verification email (failure must not break registration)
-    code = generate_six_digit_code()
+    # Send welcome email (failure must not break registration)
     try:
-        await store_verify_code(redis, str(user.id), code)
-        await send_verification_code(body.email, code, user.language, db, redis)
+        await send_welcome_email(body.email, user.language, db, redis)
     except (aiosmtplib.SMTPException, RedisError, OSError):
-        logger.warning("Failed to send verification email for user %s", user.id)
+        logger.warning("Failed to send welcome email for user %s", user.id)
 
     return AuthResponse(user_id=user.id, access_token=access_token, refresh_token=refresh_token)
 
@@ -342,7 +340,6 @@ async def verify_email(
 
         # Grant registration bonus now that email is verified (S-04 fix)
         new_balance: int | None = None
-        should_send_welcome = False
         existing_bonus = await db.execute(
             select(CreditTransaction.id)
             .where(
@@ -361,7 +358,6 @@ async def verify_email(
                 redis=redis,
                 commit=False,
             )
-            should_send_welcome = True
 
         await db.commit()
         logger.info("Email verified for user %s", current_user.id)
@@ -369,23 +365,6 @@ async def verify_email(
         # Update Redis cache after successful commit
         if new_balance is not None:
             await cache_balance(current_user.id, new_balance, redis)
-
-        # Send welcome email after the bonus is committed and cached.
-        # Failure must not break the verify-email request.
-        if should_send_welcome:
-            try:
-                await send_welcome_email(
-                    current_user.email,
-                    language=current_user.language,
-                    db=db,
-                    redis=redis,
-                )
-            except Exception:  # broad: robustness boundary — welcome email must never break auth
-                logger.warning(
-                    "Failed to send welcome email to user %s",
-                    current_user.id,
-                    exc_info=True,
-                )
 
     # Delete used code from Redis
     await delete_verify_code(redis, str(current_user.id))

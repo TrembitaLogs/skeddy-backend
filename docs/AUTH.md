@@ -11,7 +11,7 @@ at the end. For the broader system architecture see `docs/DESIGN.md`.
 
 | Method   | Path                          | Auth required    | Rate limit  | Purpose                                     |
 |----------|-------------------------------|------------------|-------------|---------------------------------------------|
-| `POST`   | `/api/v1/auth/register`       | Public           | 10/min      | Create account, send verification email     |
+| `POST`   | `/api/v1/auth/register`       | Public           | 10/min      | Create account, send welcome email          |
 | `POST`   | `/api/v1/auth/login`          | Public           | 10/min      | Password login, return token pair           |
 | `POST`   | `/api/v1/auth/refresh`        | Public           | 10/min      | Rotate refresh token, return new token pair |
 | `POST`   | `/api/v1/auth/logout`         | Bearer token     | 10/min      | Revoke tokens for current session           |
@@ -45,9 +45,7 @@ Client                           Server                          Redis / DB
   |                               |-- INSERT refresh_tokens ------>|
   |                               |-- COMMIT ---------------------->|
   |                               |                                |
-  |                               |-- store_verify_code ---------->|
-  |                               |   verify_code:{user_id} TTL   |
-  |                               |-- send_verification_code ----->|
+  |                               |-- send_welcome_email --------->|
   |<-- 201 AuthResponse ----------|                                |
   |   { user_id,                  |                                |
   |     access_token,             |                                |
@@ -79,12 +77,15 @@ whose UTF-8 encoding exceeds 72 bytes. `hash_password` and `verify_password`
 also hard-truncate to `_BCRYPT_MAX_BYTES = 72` bytes before calling bcrypt,
 ensuring consistent behavior with hashes created under older library versions.
 
-**Email verification code**: 6 digits, stored in Redis as
-`verify_code:{user_id}` → JSON `{"code_hash": "<sha256>", "attempts": 0}`.
-TTL: `VERIFY_CODE_TTL = 1800` s (30 min). Max attempts: `VERIFY_CODE_MAX_ATTEMPTS = 5`.
-Sending a new code (via `/resend-verification` or `/change-email`) overwrites
-the existing Redis key. Registration bonus credits are granted atomically on
-first successful verification.
+**Email verification is on-demand**: registration no longer sends a verification
+code or writes a `verify_code:{user_id}` key. The client requests verification from a
+separate menu via `POST /auth/resend-verification`, which generates and sends the code.
+The code is 6 digits, stored in Redis as `verify_code:{user_id}` → JSON
+`{"code_hash": "<sha256>", "attempts": 0}`. TTL: `VERIFY_CODE_TTL = 1800` s (30 min).
+Max attempts: `VERIFY_CODE_MAX_ATTEMPTS = 5`. Sending a new code (via
+`/resend-verification` or `/change-email`) overwrites the existing Redis key.
+Registration bonus credits are still granted atomically on first successful
+verification, and `POST /search/start` still requires a verified email.
 
 ---
 
