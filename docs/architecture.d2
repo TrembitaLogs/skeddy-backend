@@ -1,0 +1,68 @@
+# Skeddy backend architecture.
+# Render:  d2 --layout elk --theme 0 --pad 30 docs/architecture.d2 docs/architecture.svg
+# Edit this file; regenerate the SVG. Do not hand-edit the SVG.
+
+direction: down
+
+clients: Clients {
+  mobile: Mobile App
+  admin: Admin Browser
+}
+
+app: "FastAPI App (uvicorn :8000)" {
+  mw: "Middleware\nRequestId · SecurityHeaders\nCSRF · Session\nCORS · RateLimit"
+  routers: "API Routers — /api/v1\nauth · profile · rides\ncredits · fcm · filters\nsearch · ping"
+  services: "Service Layer\nauth · ride · credit\nsearch · cluster (H3)\nemail · fcm · google_play\nconfig · pairing"
+  admin_panel: "Admin Panel — sqladmin\n/admin · Dashboard\nClusterMap · ApiDocs"
+  tasks: "Background Tasks\n(task_supervisor)\nreconciliation · cleanup\nhealth · reminders\npurchase recovery · verify"
+}
+
+data: Data Stores {
+  pg: "PostgreSQL 17\nSQLAlchemy async · Alembic" { shape: cylinder }
+  redis: "Redis 8\ncache · sessions · rate-limit" { shape: cylinder }
+}
+
+external: External Integrations {
+  firebase: Firebase FCM
+  smtp: "SMTP — aiosmtplib"
+  gplay: Google Play API
+  sentry: Sentry APM
+}
+
+obs: Observability {
+  promtail: Promtail
+  loki: Loki { shape: cylinder }
+  grafana: Grafana
+  alert: Alertmanager
+}
+
+backup: "Backup\npg_dump to S3" { shape: cylinder }
+
+# ---- request flow ----
+clients.mobile -> app.mw: requests
+clients.admin -> app.admin_panel: requests
+app.mw -> app.routers: routes
+app.routers -> app.services: calls
+
+# ---- data access ----
+app.services -> data.pg: read/write
+app.services -> data.redis: cache
+app.mw -> data.redis: session / rate-limit
+app.admin_panel -> data.pg
+app.tasks -> data.pg: read/write
+app.tasks -> app.services: calls
+
+# ---- external calls ----
+app.services -> external.firebase
+app.services -> external.smtp
+app.services -> external.gplay
+app.services -> external.sentry: errors
+
+# ---- observability ----
+app.mw -> obs.promtail: json logs
+obs.promtail -> obs.loki
+obs.grafana -> obs.loki: queries
+obs.alert -> obs.grafana: alerts
+
+# ---- backup ----
+data.pg -> backup: backup
