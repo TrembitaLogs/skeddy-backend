@@ -1,0 +1,28 @@
+name: Require PR for main
+
+# Branch protection is unavailable on private repos on the Free plan, so this
+# workflow flags direct pushes to main. A red run means the commit did not come
+# through a pull request.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  require-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the pushed commit belongs to a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          count=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq 'length')
+          if [ "$count" -eq 0 ]; then
+            echo "::error::Direct push to main detected. All changes must go through a pull request."
+            exit 1
+          fi
