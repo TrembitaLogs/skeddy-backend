@@ -54,6 +54,13 @@ for i in $(seq 1 ${HEALTH_RETRIES}); do
   sleep "${HEALTH_INTERVAL}"
 done
 
+# --- 6b. Recreate the backup container ---
+# The backup script is a single-file bind mount: rsync replaces the inode, so
+# the running container keeps the old script. Recreate it to pick up the new
+# script and create /backups/control for the admin actions.
+echo "==> Recreating backup service..."
+docker compose ${COMPOSE_FILES} up -d --no-deps backup
+
 # --- 7. Cleanup old images ---
 echo "==> Cleaning up old images..."
 docker image prune -f 2>/dev/null || true

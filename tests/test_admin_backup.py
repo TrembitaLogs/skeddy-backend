@@ -1,6 +1,7 @@
 """Tests for admin backup view and utility functions (SKE-21)."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -21,6 +22,20 @@ class TestReadJsonFile:
         """Missing file returns empty dict instead of raising."""
         result = _read_json_file(tmp_path / "nonexistent.json")
         assert result == {}
+
+    def test_returns_empty_dict_on_permission_error(self, tmp_path, monkeypatch):
+        """Permission errors degrade to an empty dict instead of raising."""
+        p = tmp_path / "data.json"
+        p.write_text("{}")
+        original_read_text = Path.read_text
+
+        def fake_read_text(self, *args, **kwargs):
+            if self == p:
+                raise PermissionError("denied")
+            return original_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", fake_read_text)
+        assert _read_json_file(p) == {}
 
     def test_returns_empty_dict_for_invalid_json(self, tmp_path):
         """Malformed JSON returns empty dict instead of raising."""

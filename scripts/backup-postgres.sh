@@ -11,10 +11,14 @@
 
 set -eu
 
+# Backups contain credentials and PII. Keep dumps root-only; the status file
+# is explicitly made readable for the admin panel after each write.
+umask 077
+
 # Configuration from environment variables (with defaults)
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 CONTROL_DIR="${BACKUP_DIR}/control"
-BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
+BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
 POSTGRES_HOST="${POSTGRES_HOST:-db}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
 POSTGRES_DB="${POSTGRES_DB:-skeddy}"
@@ -111,6 +115,7 @@ if pg_dump \
 
     printf '{"status":"ok","timestamp":"%s","file":"%s","size":%s,"duration":%s}\n' \
         "${TIMESTAMP}" "$(basename "${BACKUP_FILE}")" "${BACKUP_SIZE}" "${DURATION}" > "${STATUS_FILE}"
+    chmod 644 "${STATUS_FILE}" 2>/dev/null || true
 else
     EXIT_CODE=$?
     # Clean up partial backup file
@@ -118,6 +123,7 @@ else
     log "ERROR: pg_dump failed with exit code ${EXIT_CODE}"
     printf '{"status":"error","timestamp":"%s","error":"pg_dump failed with exit code %s"}\n' \
         "${TIMESTAMP}" "${EXIT_CODE}" > "${STATUS_FILE}"
+    chmod 644 "${STATUS_FILE}" 2>/dev/null || true
     exit 1
 fi
 
