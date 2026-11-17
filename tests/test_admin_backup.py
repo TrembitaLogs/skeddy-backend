@@ -191,3 +191,59 @@ class TestBackupPage:
 
         resp = await admin_client.client.get("/admin/backup")
         assert resp.status_code == 200
+
+
+class TestBackupActions:
+    """Tests for the backup trigger and settings endpoints."""
+
+    @pytest.mark.asyncio
+    async def test_trigger_backup_creates_trigger_file(self, admin_client, tmp_path, monkeypatch):
+        """Manual trigger creates the file consumed by the backup container."""
+        control_dir = tmp_path / "control"
+        control_dir.mkdir()
+        monkeypatch.setattr("app.admin.backup.CONTROL_DIR", control_dir)
+        monkeypatch.setattr("app.admin.backup.TRIGGER_FILE", control_dir / ".trigger_backup")
+
+        resp = await admin_client.client.post("/admin/backup/trigger")
+
+        assert resp.status_code == 200
+        assert (control_dir / ".trigger_backup").exists()
+
+    @pytest.mark.asyncio
+    async def test_save_backup_settings(self, admin_client, tmp_path, monkeypatch):
+        """Settings are persisted to the control directory."""
+        control_dir = tmp_path / "control"
+        control_dir.mkdir()
+        config_file = control_dir / ".backup_config.json"
+        monkeypatch.setattr("app.admin.backup.CONTROL_DIR", control_dir)
+        monkeypatch.setattr("app.admin.backup.CONFIG_FILE", config_file)
+
+        resp = await admin_client.client.put(
+            "/admin/backup/settings",
+            json={"interval_hours": 12, "retention_days": 14},
+        )
+
+        assert resp.status_code == 200
+        assert json.loads(config_file.read_text()) == {
+            "interval_hours": 12,
+            "retention_days": 14,
+        }
+
+    @pytest.mark.asyncio
+    async def test_save_backup_settings_rejects_invalid_values(
+        self, admin_client, tmp_path, monkeypatch
+    ):
+        """Out-of-range settings are rejected without writing a file."""
+        control_dir = tmp_path / "control"
+        control_dir.mkdir()
+        config_file = control_dir / ".backup_config.json"
+        monkeypatch.setattr("app.admin.backup.CONTROL_DIR", control_dir)
+        monkeypatch.setattr("app.admin.backup.CONFIG_FILE", config_file)
+
+        resp = await admin_client.client.put(
+            "/admin/backup/settings",
+            json={"interval_hours": 0, "retention_days": 14},
+        )
+
+        assert resp.status_code == 422
+        assert not config_file.exists()
