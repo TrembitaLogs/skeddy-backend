@@ -67,14 +67,15 @@ jobs:
       - run: uv sync --frozen
 
       - name: Audit dependencies for vulnerabilities
-        # Both ignored advisories are for `pip`, pulled in transitively by
+        # Ignored advisories are for `pip`, pulled in transitively by
         # pip-audit -> pip-api (pip is not a runtime/project dependency).
         # - CVE-2026-3219: no fix released upstream.
         # - CVE-2026-8643 (PYSEC-2026-196): pip entry-point path traversal,
         #   fixed upstream in pip 26.1.2 -> drop once pip-audit's pinned pip
         #   reaches >=26.1.2.
-        # Re-evaluate after each pip-audit bump.
-        run: uv run pip-audit --ignore-vuln CVE-2026-3219 --ignore-vuln CVE-2026-8643
+        # - PYSEC-2026-3721: fixed in pip 26.2; uv currently provisions 26.1.1.
+        # Re-evaluate after each pip-audit/uv bump.
+        run: uv run pip-audit --ignore-vuln CVE-2026-3219 --ignore-vuln CVE-2026-8643 --ignore-vuln PYSEC-2026-3721
 
   test:
     runs-on: ubuntu-latest
