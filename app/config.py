@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     # App settings
     DEFAULT_SEARCH_INTERVAL_SECONDS: int = 30
     MIN_SEARCH_APP_VERSION: str = "1.0.0"
-    SEARCH_APP_UPDATE_URL: str = "https://skeddy-search-releases.sfo3.cdn.digitaloceanspaces.com/search/skeddy-search-latest.apk"
+    SEARCH_APP_UPDATE_URL: str = "https://usc1.contabostorage.com/24e442a8a38a481386fad53f3ff02216:skeddy-search-releases/search/skeddy-search-latest.apk"
 
     # Ping intervals (seconds)
     PING_INTERVAL_INACTIVE: int = 60

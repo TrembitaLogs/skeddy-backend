@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from app.models.app_config import AppConfig
 from app.models.credit_balance import CreditBalance
@@ -838,14 +838,21 @@ async def test_run_cluster_manager_no_clusters_formed():
         mock_write.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "db_error",
+    [
+        OperationalError("SELECT 1", {}, Exception("DB down")),
+        InterfaceError("ROLLBACK", {}, Exception("connection is closed")),
+    ],
+)
 @pytest.mark.asyncio
-async def test_run_cluster_manager_db_error():
+async def test_run_cluster_manager_db_error(db_error):
     """DB error → logged, loop continues."""
     call_count = 0
 
     @asynccontextmanager
     async def failing_session():
-        raise OperationalError("SELECT 1", {}, Exception("DB down"))
+        raise db_error
         yield  # pragma: no cover
 
     with (
@@ -986,6 +993,55 @@ async def test_run_cluster_manager_sleep_interval():
         calls = [c.args[0] for c in mock_sleep.call_args_list]
         assert calls[0] == 10  # initial delay
         assert calls[1] == 180  # 3 * 60
+
+
+@pytest.mark.asyncio
+async def test_run_cluster_manager_sleeps_outside_session():
+    """Inter-cycle sleep happens after the DB session is closed."""
+    session_open = False
+    sleep_states: list[tuple[int, bool]] = []
+
+    @asynccontextmanager
+    async def tracking_session():
+        nonlocal session_open
+        session_open = True
+        try:
+            yield AsyncMock()
+        finally:
+            session_open = False
+
+    async def sleep_and_stop(seconds):
+        sleep_states.append((seconds, session_open))
+        if len(sleep_states) >= 2:
+            raise asyncio.CancelledError
+
+    with (
+        patch(
+            "app.tasks.cluster_manager.AsyncSessionLocal",
+            side_effect=tracking_session,
+        ),
+        patch(
+            "app.tasks.cluster_manager.get_clustering_config",
+            new_callable=AsyncMock,
+            return_value={
+                "enabled": False,
+                "penalty_minutes": 60,
+                "threshold_miles": 16,
+                "rebuild_interval_minutes": 5,
+            },
+        ),
+        patch(
+            "app.tasks.cluster_manager.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as mock_sleep,
+    ):
+        mock_sleep.side_effect = sleep_and_stop
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_cluster_manager()
+
+    # Initial delay and the inter-cycle sleep must both run with no open session.
+    assert sleep_states == [(10, False), (300, False)]
 
 
 @pytest.mark.asyncio

@@ -93,7 +93,6 @@ services:
   backup:
     image: postgres:17-alpine
     container_name: skeddy-backup
-    user: "70"
     volumes:
       - ./scripts/backup-postgres.sh:/scripts/backup-postgres.sh:ro
       - backupdata:/backups
@@ -102,7 +101,7 @@ services:
       POSTGRES_DB: skeddy
       POSTGRES_USER: skeddy
       PGPASSWORD: ${DB_PASSWORD}
-      BACKUP_RETENTION_DAYS: "7"
+      BACKUP_RETENTION_DAYS: "30"
       BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
       BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-backups}
       BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
@@ -114,9 +113,10 @@ services:
     command: >-
       sh -c '
       apk add --no-cache aws-cli >/dev/null 2>&1 &&
-      chmod 750 /backups &&
-      export -p > /tmp/backup.env &&
-      echo "*/30 * * * * . /tmp/backup.env; sh /scripts/backup-postgres.sh >> /proc/1/fd/1 2>&1" > /var/spool/cron/crontabs/postgres &&
+      chmod 755 /backups &&
+      umask 077 &&
+      export -p > /etc/backup.env &&
+      echo "*/30 * * * * . /etc/backup.env; sh /scripts/backup-postgres.sh >> /proc/1/fd/1 2>&1" > /etc/crontabs/root &&
       crond -f -l 2
       '
     restart: always
@@ -143,7 +143,7 @@ services:
       - lokidata:/loki
     environment:
       LOKI_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT}
-      LOKI_S3_REGION: ${LOKI_S3_REGION:-sfo3}
+      LOKI_S3_REGION: ${LOKI_S3_REGION:-usc1}
       LOKI_S3_BUCKET: ${LOKI_S3_BUCKET:-skeddy-logs}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
