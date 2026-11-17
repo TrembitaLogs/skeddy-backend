@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from app.models.app_config import AppConfig
 from app.models.credit_balance import CreditBalance
@@ -838,14 +838,21 @@ async def test_run_cluster_manager_no_clusters_formed():
         mock_write.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "db_error",
+    [
+        OperationalError("SELECT 1", {}, Exception("DB down")),
+        InterfaceError("ROLLBACK", {}, Exception("connection is closed")),
+    ],
+)
 @pytest.mark.asyncio
-async def test_run_cluster_manager_db_error():
+async def test_run_cluster_manager_db_error(db_error):
     """DB error → logged, loop continues."""
     call_count = 0
 
     @asynccontextmanager
     async def failing_session():
-        raise OperationalError("SELECT 1", {}, Exception("DB down"))
+        raise db_error
         yield  # pragma: no cover
 
     with (

@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 from redis.exceptions import RedisError
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
@@ -252,10 +252,16 @@ async def run_cluster_manager() -> None:
 
     sleep_seconds = DEFAULT_CLUSTERING_REBUILD_INTERVAL_MINUTES * 60
 
+    first_iteration = True
     while True:
+        # Sleep between cycles, outside the DB session, so no connection is
+        # held idle-in-transaction while waiting.
+        if first_iteration:
+            first_iteration = False
+        else:
+            await asyncio.sleep(sleep_seconds)
         if redis_mod.redis_client is None:
             logger.warning("Cluster manager: Redis not initialized, skipping cycle")
-            await asyncio.sleep(sleep_seconds)
             continue
         _redis = redis_mod.redis_client
         try:
@@ -266,7 +272,6 @@ async def run_cluster_manager() -> None:
 
                 if not config["enabled"]:
                     logger.debug("Clustering disabled, skipping cycle")
-                    await asyncio.sleep(sleep_seconds)
                     continue
 
                 # Step 2: Fetch eligible devices
@@ -276,7 +281,6 @@ async def run_cluster_manager() -> None:
                 if not devices:
                     # No eligible devices — clear all cluster state
                     await clear_cluster_keys(_redis)
-                    await asyncio.sleep(sleep_seconds)
                     continue
 
                 # Step 3: Build clusters
@@ -291,7 +295,6 @@ async def run_cluster_manager() -> None:
                     logger.debug("Cluster manager: no multi-device clusters formed")
                     # No clusters — clear all cluster state
                     await clear_cluster_keys(_redis)
-                    await asyncio.sleep(sleep_seconds)
                     continue
 
                 # Step 4: Compute penalty statuses per cluster
@@ -346,7 +349,5 @@ async def run_cluster_manager() -> None:
                     len(devices),
                 )
 
-        except (OperationalError, RedisError):
+        except (InterfaceError, OperationalError, RedisError):
             logger.exception("Cluster manager cycle error")
-
-        await asyncio.sleep(sleep_seconds)
