@@ -996,6 +996,55 @@ async def test_run_cluster_manager_sleep_interval():
 
 
 @pytest.mark.asyncio
+async def test_run_cluster_manager_sleeps_outside_session():
+    """Inter-cycle sleep happens after the DB session is closed."""
+    session_open = False
+    sleep_states: list[tuple[int, bool]] = []
+
+    @asynccontextmanager
+    async def tracking_session():
+        nonlocal session_open
+        session_open = True
+        try:
+            yield AsyncMock()
+        finally:
+            session_open = False
+
+    async def sleep_and_stop(seconds):
+        sleep_states.append((seconds, session_open))
+        if len(sleep_states) >= 2:
+            raise asyncio.CancelledError
+
+    with (
+        patch(
+            "app.tasks.cluster_manager.AsyncSessionLocal",
+            side_effect=tracking_session,
+        ),
+        patch(
+            "app.tasks.cluster_manager.get_clustering_config",
+            new_callable=AsyncMock,
+            return_value={
+                "enabled": False,
+                "penalty_minutes": 60,
+                "threshold_miles": 16,
+                "rebuild_interval_minutes": 5,
+            },
+        ),
+        patch(
+            "app.tasks.cluster_manager.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as mock_sleep,
+    ):
+        mock_sleep.side_effect = sleep_and_stop
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_cluster_manager()
+
+    # Initial delay and the inter-cycle sleep must both run with no open session.
+    assert sleep_states == [(10, False), (300, False)]
+
+
+@pytest.mark.asyncio
 async def test_run_cluster_manager_interval_fallback():
     """No interval config → fallback interval = 60 (constant)."""
     call_count = 0

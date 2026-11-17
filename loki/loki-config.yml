@@ -1,4 +1,4 @@
-# Loki 3.x single-binary configuration with S3-compatible backend (DO Spaces).
+# Loki 3.x single-binary configuration with S3-compatible backend (Contabo Object Storage).
 # Chunks and TSDB index both go to s3://${LOKI_S3_BUCKET}. Compactor enforces retention.
 auth_enabled: false
 

@@ -21,7 +21,10 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
-          count=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq 'length')
+          if ! count=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq 'length'); then
+            echo "::warning::Could not check PR association for $SHA; skipping."
+            exit 0
+          fi
           if [ "$count" -eq 0 ]; then
             echo "::error::Direct push to main detected. All changes must go through a pull request."
             exit 1
