@@ -116,14 +116,20 @@ async function triggerBackup() {
     btn.disabled = true;
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Triggering...';
     try {
-        const resp = await fetch('/api/admin/backup/trigger', { method: 'POST' });
-        const data = await resp.json();
-        if (resp.ok) {
-            msg.className = 'text-success mt-2 mb-0';
-            msg.textContent = data.message;
-        } else {
+        const resp = await fetch('/admin/backup/trigger', { method: 'POST' });
+        const contentType = resp.headers.get('content-type') || '';
+        if (resp.redirected || !contentType.includes('application/json')) {
             msg.className = 'text-danger mt-2 mb-0';
-            msg.textContent = data.detail || 'Failed to trigger backup';
+            msg.textContent = 'Session expired — reload and log in again';
+        } else {
+            const data = await resp.json();
+            if (resp.ok) {
+                msg.className = 'text-success mt-2 mb-0';
+                msg.textContent = data.message;
+            } else {
+                msg.className = 'text-danger mt-2 mb-0';
+                msg.textContent = data.detail || 'Failed to trigger backup';
+            }
         }
     } catch (e) {
         msg.className = 'text-danger mt-2 mb-0';
@@ -143,12 +149,16 @@ async function saveSettings(e) {
         retention_days: parseInt(document.getElementById('retention_days').value)
     };
     try {
-        const resp = await fetch('/api/admin/backup/settings', {
+        const resp = await fetch('/admin/backup/settings', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body)
         });
-        if (resp.ok) {
+        const contentType = resp.headers.get('content-type') || '';
+        if (resp.redirected || !contentType.includes('application/json')) {
+            msg.className = 'text-danger';
+            msg.textContent = 'Session expired — reload and log in again';
+        } else if (resp.ok) {
             msg.className = 'text-success';
             msg.textContent = 'Saved!';
         } else {

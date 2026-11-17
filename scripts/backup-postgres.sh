@@ -11,9 +11,14 @@
 
 set -eu
 
+# Backups contain credentials and PII. Keep dumps root-only; the status file
+# is explicitly made readable for the admin panel after each write.
+umask 077
+
 # Configuration from environment variables (with defaults)
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
-BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
+CONTROL_DIR="${BACKUP_DIR}/control"
+BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
 POSTGRES_HOST="${POSTGRES_HOST:-db}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
 POSTGRES_DB="${POSTGRES_DB:-skeddy}"
@@ -23,16 +28,19 @@ BACKUP_S3_PREFIX="${BACKUP_S3_PREFIX:-backups}"
 BACKUP_S3_ENDPOINT="${BACKUP_S3_ENDPOINT:-}"
 
 # Interval configuration: read from config file, fallback to env var, default 24h
-CONFIG_FILE="${BACKUP_DIR}/.backup_config.json"
+CONFIG_FILE="${CONTROL_DIR}/.backup_config.json"
 STATUS_FILE="${BACKUP_DIR}/.last_backup_status"
-TRIGGER_FILE="${BACKUP_DIR}/.trigger_backup"
+TRIGGER_FILE="${CONTROL_DIR}/.trigger_backup"
 DEFAULT_INTERVAL_HOURS="${BACKUP_INTERVAL_HOURS:-24}"
 
 log() {
     echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] BACKUP: $1"
 }
 
-mkdir -p "${BACKUP_DIR}"
+mkdir -p "${BACKUP_DIR}" "${CONTROL_DIR}"
+# The app (uid 999) writes the trigger/config files; keep backup dumps root-owned.
+chown 999:999 "${CONTROL_DIR}" 2>/dev/null || true
+chmod 750 "${CONTROL_DIR}" 2>/dev/null || true
 
 # Read interval from config file (JSON: {"interval_hours": N, "retention_days": N})
 INTERVAL_HOURS="${DEFAULT_INTERVAL_HOURS}"
@@ -107,6 +115,7 @@ if pg_dump \
 
     printf '{"status":"ok","timestamp":"%s","file":"%s","size":%s,"duration":%s}\n' \
         "${TIMESTAMP}" "$(basename "${BACKUP_FILE}")" "${BACKUP_SIZE}" "${DURATION}" > "${STATUS_FILE}"
+    chmod 644 "${STATUS_FILE}" 2>/dev/null || true
 else
     EXIT_CODE=$?
     # Clean up partial backup file
@@ -114,6 +123,7 @@ else
     log "ERROR: pg_dump failed with exit code ${EXIT_CODE}"
     printf '{"status":"error","timestamp":"%s","error":"pg_dump failed with exit code %s"}\n' \
         "${TIMESTAMP}" "${EXIT_CODE}" > "${STATUS_FILE}"
+    chmod 644 "${STATUS_FILE}" 2>/dev/null || true
     exit 1
 fi
 

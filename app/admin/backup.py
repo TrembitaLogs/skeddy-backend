@@ -1,16 +1,26 @@
 """Admin panel view for database backup management."""
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
+from fastapi import Request
+from fastapi.responses import JSONResponse
 from sqladmin import BaseView, expose
 
 from app.config import settings
 
+logger = logging.getLogger(__name__)
+
 BACKUP_DIR = Path(settings.BACKUP_DIR)
-CONFIG_FILE = BACKUP_DIR / ".backup_config.json"
+CONTROL_DIR = BACKUP_DIR / "control"
+CONFIG_FILE = CONTROL_DIR / ".backup_config.json"
+TRIGGER_FILE = CONTROL_DIR / ".trigger_backup"
 STATUS_FILE = BACKUP_DIR / ".last_backup_status"
+
+DEFAULT_INTERVAL_HOURS = 24
+DEFAULT_RETENTION_DAYS = 30
 
 
 def _read_json_file(path: Path) -> dict[str, Any]:
@@ -18,7 +28,7 @@ def _read_json_file(path: Path) -> dict[str, Any]:
     try:
         result: dict[str, Any] = json.loads(path.read_text())
         return result
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError):
         return {}
 
 
@@ -58,8 +68,8 @@ class BackupView(BaseView):
 
         # Current settings
         config_data = _read_json_file(CONFIG_FILE)
-        interval_hours = config_data.get("interval_hours", 24)
-        retention_days = config_data.get("retention_days", 7)
+        interval_hours = config_data.get("interval_hours", DEFAULT_INTERVAL_HOURS)
+        retention_days = config_data.get("retention_days", DEFAULT_RETENTION_DAYS)
 
         # Local backup stats
         backup_count = 0
@@ -85,3 +95,65 @@ class BackupView(BaseView):
                 "total_size": _format_size(total_size),
             },
         )
+
+    @expose("/backup/trigger", methods=["POST"])
+    async def trigger_backup(self, request: Request) -> JSONResponse:
+        """Create the trigger file consumed by the backup container."""
+        try:
+            CONTROL_DIR.mkdir(parents=True, exist_ok=True)
+            TRIGGER_FILE.touch()
+        except OSError as exc:
+            logger.warning("Failed to create backup trigger: %s", exc)
+            return JSONResponse(
+                {"detail": f"Failed to trigger backup: {exc}"},
+                status_code=500,
+            )
+
+        logger.info("Manual backup triggered via admin panel")
+        return JSONResponse({"message": "Backup triggered. It will start within 30 minutes."})
+
+    @expose("/backup/settings", methods=["PUT"])
+    async def update_settings(self, request: Request) -> JSONResponse:
+        """Persist backup interval and retention settings."""
+        try:
+            body = await request.json()
+        except (TypeError, ValueError):
+            return JSONResponse({"detail": "Invalid JSON body"}, status_code=400)
+
+        try:
+            interval_hours = int(body["interval_hours"])
+            retention_days = int(body["retention_days"])
+        except (KeyError, TypeError, ValueError):
+            return JSONResponse(
+                {"detail": "interval_hours and retention_days must be integers"},
+                status_code=422,
+            )
+
+        if not 1 <= interval_hours <= 168:
+            return JSONResponse(
+                {"detail": "interval_hours must be between 1 and 168"},
+                status_code=422,
+            )
+        if not 1 <= retention_days <= 365:
+            return JSONResponse(
+                {"detail": "retention_days must be between 1 and 365"},
+                status_code=422,
+            )
+
+        config = {"interval_hours": interval_hours, "retention_days": retention_days}
+        try:
+            CONTROL_DIR.mkdir(parents=True, exist_ok=True)
+            CONFIG_FILE.write_text(json.dumps(config, indent=2))
+        except OSError as exc:
+            logger.warning("Failed to save backup settings: %s", exc)
+            return JSONResponse(
+                {"detail": f"Failed to save settings: {exc}"},
+                status_code=500,
+            )
+
+        logger.info(
+            "Backup settings updated via admin panel: interval=%dh retention=%dd",
+            interval_hours,
+            retention_days,
+        )
+        return JSONResponse(config)
