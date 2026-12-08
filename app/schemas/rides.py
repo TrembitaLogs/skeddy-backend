@@ -11,7 +11,7 @@ class RideData(BaseModel):
     """Ride data payload sent by search device (stored as JSONB)."""
 
     # Length caps keep each stored ride row small; real values are far shorter.
-    price: float
+    price: float = Field(allow_inf_nan=False)
     pickup_time: str = Field(max_length=100)
     pickup_location: str = Field(max_length=500)
     dropoff_location: str = Field(max_length=500)
