@@ -1347,6 +1347,19 @@ async def test_create_ride_invalid_timezone_not_rejected(app_client):
     assert resp.status_code == 201
 
 
+async def test_create_ride_oversized_timezone_returns_422(app_client):
+    """POST /rides with a timezone over 64 chars -> 422 (it is logged verbatim)."""
+    await _register(app_client, email="tz-long@example.com")
+    pairing = await _pair_device(app_client, "tz-long@example.com", device_id="tz-long-dev")
+
+    resp = await app_client.post(
+        RIDES_URL,
+        json=_ride_body(idempotency_key=str(uuid4()), timezone="A" * 65),
+        headers=_device_headers(pairing["device_token"], "tz-long-dev"),
+    )
+    assert resp.status_code == 422
+
+
 # ---------------------------------------------------------------------------
 # Test 29: missing timezone → 422
 # ---------------------------------------------------------------------------
