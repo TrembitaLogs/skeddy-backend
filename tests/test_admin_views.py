@@ -73,6 +73,7 @@ class TestUserAdmin:
         mock_redis.delete.assert_awaited_once_with(
             "login_attempts:gone@example.com",
             "reset_code:gone@example.com",
+            "reset_code:gone@example.com:attempts",
         )
 
     @pytest.mark.asyncio

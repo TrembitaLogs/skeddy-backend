@@ -208,8 +208,8 @@ class UserAdmin(ModelView, model=User):
         active password-reset code.
 
         DB-side cascades cover everything keyed by user_id; this hook covers
-        the two Redis keys keyed by *email* (login_attempts:{email},
-        reset_code:{email}). Best-effort: Redis outage must not block delete.
+        the Redis keys keyed by *email* (login_attempts:{email},
+        reset_code:{email} and its attempt counter). Best-effort: Redis outage must not block delete.
         """
         # Late import + module-attribute access so a live monkeypatch (tests)
         # or a runtime redis_client swap is honored — mirrors PR #65.
@@ -221,6 +221,7 @@ class UserAdmin(ModelView, model=User):
             await redis_mod.redis_client.delete(
                 f"login_attempts:{model.email}",
                 f"reset_code:{model.email}",
+                f"reset_code:{model.email}:attempts",
             )
         except RedisError:
             logger.warning(

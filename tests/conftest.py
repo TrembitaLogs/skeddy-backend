@@ -117,6 +117,12 @@ async def fake_redis():
     async def mock_setex(key, ttl, value):
         store[key] = value
 
+    async def mock_set(key, value, *, xx=False, nx=False, **_kwargs):
+        if (xx and key not in store) or (nx and key in store):
+            return None
+        store[key] = value
+        return True
+
     async def mock_delete(*keys):
         count = 0
         for key in keys:
@@ -150,6 +156,7 @@ async def fake_redis():
     redis = AsyncMock()
     redis.get = AsyncMock(side_effect=mock_get)
     redis.setex = AsyncMock(side_effect=mock_setex)
+    redis.set = AsyncMock(side_effect=mock_set)
     redis.delete = AsyncMock(side_effect=mock_delete)
     redis.exists = AsyncMock(side_effect=mock_exists)
     redis.ttl = AsyncMock(side_effect=mock_ttl)

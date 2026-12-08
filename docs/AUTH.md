@@ -210,6 +210,9 @@ Rate limit: 10/min
 TTL: `RESET_CODE_TTL = 900` s (15 min).
 Max attempts: `RESET_CODE_MAX_ATTEMPTS = 5`.
 After 5 failed attempts the key is deleted and the code is invalidated.
+Attempts (reset and email verification) are reserved with an atomic `INCR` on
+`{code_key}:attempts` before the code is compared, so parallel guesses cannot
+exceed the cap. Issuing a new code resets the counter.
 
 **Exponential backoff between failed attempts**: wait
 `min(2^(attempts-1), 60)` seconds from `last_failed_at` before another
@@ -390,7 +393,9 @@ slowapi via the `response: Response` parameter present in every handler.
 | `login_attempts:{email}`      | Integer counter (string)           | 900 s / 3600 s / 3600 s baseline      |
 | `blacklist:{jti}`             | `"1"`                              | Remaining token lifetime              |
 | `verify_code:{user_id}`       | JSON `{code_hash, attempts, ...}`  | `VERIFY_CODE_TTL` = 1800 s            |
+| `verify_code:{user_id}:attempts` | Integer attempt counter (atomic `INCR`) | Same as its code              |
 | `reset_code:{email}`          | JSON `{code_hash, attempts}`       | `RESET_CODE_TTL` = 900 s              |
+| `reset_code:{email}:attempts` | Integer attempt counter (atomic `INCR`) | Same as its code                 |
 | `refresh_grace:{token_hash}`  | JSON `{user_id, access_token, ...}`| 10 s                                  |
 
 ---

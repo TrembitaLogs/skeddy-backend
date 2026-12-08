@@ -8,6 +8,7 @@ Covers:
 
 import hashlib
 import json
+from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
@@ -146,3 +147,152 @@ async def test_delete_reset_code_removes_key(fake_redis):
     await delete_reset_code(fake_redis, email)
 
     assert await fake_redis.get(f"reset_code:{email}") is None
+
+
+# ===========================================================================
+# Concurrency: attempt cap must hold under parallel guesses (real Redis)
+# ===========================================================================
+
+
+@pytest.fixture
+async def real_redis():
+    from redis.asyncio import Redis
+
+    client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    try:
+        await client.ping()
+    except Exception:
+        await client.aclose()
+        pytest.skip("real Redis not available")
+    yield client
+    await client.aclose()
+
+
+async def test_parallel_wrong_guesses_cannot_exceed_attempt_cap(real_redis):
+    """A burst of parallel guesses gets at most RESET_CODE_MAX_ATTEMPTS comparisons."""
+    import asyncio
+    import secrets
+    import uuid
+    from unittest.mock import patch
+
+    email = f"race-{uuid.uuid4().hex}@example.test"
+    correct = "847291"
+    await store_reset_code(real_redis, email, correct)
+    # Pre-open pooled connections so the requests really interleave.
+    await asyncio.gather(*(real_redis.ping() for _ in range(50)))
+
+    async def attempt(code: str) -> str:
+        try:
+            await verify_reset_code(real_redis, email, code)
+            return "accepted"
+        except HTTPException as exc:
+            return str(exc.status_code)
+
+    comparisons = 0
+    real_compare = secrets.compare_digest
+
+    def counting_compare(a: str, b: str) -> bool:
+        nonlocal comparisons
+        comparisons += 1
+        return real_compare(a, b)
+
+    guesses = [f"{900000 + i}" for i in range(49)] + [correct]
+    try:
+        with patch("app.services.auth_service.secrets.compare_digest", counting_compare):
+            await asyncio.gather(*(attempt(g) for g in guesses))
+    finally:
+        await delete_reset_code(real_redis, email)
+
+    assert comparisons <= settings.RESET_CODE_MAX_ATTEMPTS
+
+
+async def test_new_reset_code_resets_attempt_counter(fake_redis):
+    """Issuing a new code clears the counter left by an exhausted previous code."""
+    email = "fresh@example.com"
+    await store_reset_code(fake_redis, email, "111111")
+    for _ in range(settings.RESET_CODE_MAX_ATTEMPTS):
+        await fake_redis.incr(f"reset_code:{email}:attempts")
+
+    await store_reset_code(fake_redis, email, "222222")
+
+    assert await verify_reset_code(fake_redis, email, "222222") is True
+
+
+async def test_failed_guess_does_not_resurrect_invalidated_code(real_redis):
+    """A slow wrong guess must not write back a code that was invalidated meanwhile.
+
+    Simulates a parallel request hitting the cap (deleting the code) while this
+    guess is between reading the code and recording its failure.
+    """
+    import secrets
+    import uuid
+    from unittest.mock import patch
+
+    from redis import Redis as SyncRedis
+
+    email = f"resurrect-{uuid.uuid4().hex}@example.test"
+    key = f"reset_code:{email}"
+    await store_reset_code(real_redis, email, "847291")
+    real_compare = secrets.compare_digest
+    sync_redis = SyncRedis.from_url(settings.REDIS_URL)
+
+    def compare_while_cap_hit(a: str, b: str) -> bool:
+        # The parallel request runs its cap invalidation while this guess compares.
+        sync_redis.delete(key)
+        return real_compare(a, b)
+
+    try:
+        with (
+            patch("app.services.auth_service.secrets.compare_digest", compare_while_cap_hit),
+            pytest.raises(HTTPException),
+        ):
+            await verify_reset_code(real_redis, email, "000000")
+        assert await real_redis.get(key) is None
+    finally:
+        sync_redis.close()
+        await delete_reset_code(real_redis, email)
+
+
+async def test_guess_during_reissue_does_not_kill_new_code(fake_redis):
+    """A guess landing while a new code is being stored must not delete it.
+
+    The previous code's counter is exhausted; a guess that runs right after the
+    new code is written must count against the new code, not the stale counter.
+    """
+    email = "reissue@example.com"
+    key = f"reset_code:{email}"
+    await store_reset_code(fake_redis, email, "111111")
+    for _ in range(settings.RESET_CODE_MAX_ATTEMPTS):
+        await fake_redis.incr(f"{key}:attempts")
+
+    real_setex = fake_redis.setex.side_effect
+
+    async def setex_then_guess(k, ttl, value):
+        await real_setex(k, ttl, value)
+        if k == key:
+            with pytest.raises(HTTPException):
+                await verify_reset_code(fake_redis, email, "000000")
+
+    fake_redis.setex.side_effect = setex_then_guess
+    await store_reset_code(fake_redis, email, "222222")
+
+    stored = await fake_redis.get(key)
+    assert stored is not None
+    assert json.loads(stored)["code_hash"] == hashlib.sha256(b"222222").hexdigest()
+
+
+async def test_code_stored_before_counter_existed_keeps_its_cap(fake_redis):
+    """A code whose JSON already records failures (no counter key) keeps its cap."""
+    email = "legacy@example.com"
+    key = f"reset_code:{email}"
+    code_hash = hashlib.sha256(b"847291").hexdigest()
+    prior = settings.RESET_CODE_MAX_ATTEMPTS - 1
+    await fake_redis.setex(key, 900, json.dumps({"code_hash": code_hash, "attempts": prior}))
+
+    with (
+        patch("app.services.auth_service.time.time", return_value=10**10),
+        pytest.raises(HTTPException),
+    ):
+        await verify_reset_code(fake_redis, email, "000000")
+
+    assert json.loads(await fake_redis.get(key))["attempts"] == prior + 1
