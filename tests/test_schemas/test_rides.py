@@ -325,3 +325,37 @@ class TestRideDataValidation:
         assert data.duration is None
         assert data.distance is None
         assert data.rider_name is None
+
+
+_RIDE_DATA_BASE = {
+    "price": 20.0,
+    "pickup_time": "Today",
+    "pickup_location": "A",
+    "dropoff_location": "B",
+}
+
+
+class TestRideDataLimits:
+    """Length caps are inclusive; non-finite prices are rejected."""
+
+    @pytest.mark.parametrize(
+        ("field", "cap"),
+        [
+            ("pickup_time", 100),
+            ("pickup_location", 500),
+            ("dropoff_location", 500),
+            ("duration", 50),
+            ("distance", 50),
+            ("rider_name", 200),
+        ],
+    )
+    def test_value_at_cap_accepted_one_over_rejected(self, field, cap):
+        assert getattr(RideData(**{**_RIDE_DATA_BASE, field: "x" * cap}), field) == "x" * cap
+        with pytest.raises(ValidationError):
+            RideData(**{**_RIDE_DATA_BASE, field: "x" * (cap + 1)})
+
+    @pytest.mark.parametrize("price", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_price_rejected(self, price):
+        """Postgres JSONB rejects NaN/Infinity, so these must fail validation, not the insert."""
+        with pytest.raises(ValidationError):
+            RideData(**{**_RIDE_DATA_BASE, "price": price})
