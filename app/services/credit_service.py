@@ -204,10 +204,14 @@ async def get_max_ride_credits(db: AsyncSession, redis: Redis) -> int:
     return max(t.credits for t in tiers.root)
 
 
+def integrity_constraint_name(exc: IntegrityError) -> str | None:
+    """Name of the database constraint that raised `exc` (asyncpg), if known."""
+    return getattr(getattr(exc.orig, "__cause__", None), "constraint_name", None)
+
+
 def is_duplicate_purchase_credit(exc: IntegrityError) -> bool:
     """True when `exc` comes from the one-PURCHASE-credit-per-order index."""
-    cause = getattr(exc.orig, "__cause__", None)
-    return getattr(cause, "constraint_name", None) == "uq_credit_transactions_purchase_reference"
+    return integrity_constraint_name(exc) == "uq_credit_transactions_purchase_reference"
 
 
 async def add_credits(

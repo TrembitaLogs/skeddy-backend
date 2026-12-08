@@ -56,4 +56,11 @@ class CreditTransaction(Base):
             unique=True,
             postgresql_where=text("type = 'PURCHASE'"),
         ),
+        # One legacy restore per account (database backstop against double restore)
+        Index(
+            "uq_credit_transactions_legacy_import_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("type = 'LEGACY_IMPORT'"),
+        ),
     )

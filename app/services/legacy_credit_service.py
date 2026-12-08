@@ -7,12 +7,14 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.legacy_credit import LegacyCredit
 from app.models.user import User
+from app.services.credit_service import integrity_constraint_name
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,19 @@ async def _increment_attempts(user_id: UUID, redis: Redis) -> None:
         logger.warning("Redis unavailable for legacy claim rate limit increment")
 
 
+async def _already_restored(user_id: UUID, db: AsyncSession) -> bool:
+    """True if the user already has a LEGACY_IMPORT transaction."""
+    existing_claim = await db.execute(
+        select(CreditTransaction.id)
+        .where(
+            CreditTransaction.user_id == user_id,
+            CreditTransaction.type == TransactionType.LEGACY_IMPORT,
+        )
+        .limit(1)
+    )
+    return existing_claim.scalar_one_or_none() is not None
+
+
 async def try_restore_legacy_credits(
     user_id: UUID,
     phone_number: str,
@@ -86,15 +101,7 @@ async def try_restore_legacy_credits(
     Returns RestoreResult with status and restored amount.
     """
     # 1. Already restored? Check by existing LEGACY_IMPORT transaction
-    existing_claim = await db.execute(
-        select(CreditTransaction.id)
-        .where(
-            CreditTransaction.user_id == user_id,
-            CreditTransaction.type == TransactionType.LEGACY_IMPORT,
-        )
-        .limit(1)
-    )
-    if existing_claim.scalar_one_or_none() is not None:
+    if await _already_restored(user_id, db):
         return RestoreResult(status=RestoreStatus.ALREADY_RESTORED)
 
     # 2. Rate limit
@@ -108,17 +115,22 @@ async def try_restore_legacy_credits(
 
     await _increment_attempts(user_id, redis)
 
-    # 3. Look up legacy record
+    # 3. Look up and lock the unclaimed legacy record. A concurrent claim blocks
+    # here until the first commits; Postgres then re-checks claimed_at IS NULL.
     result = await db.execute(
-        select(LegacyCredit).where(
+        select(LegacyCredit)
+        .where(
             LegacyCredit.phone_number == phone_number,
             LegacyCredit.license_number == license_number,
             LegacyCredit.claimed_at.is_(None),
         )
+        .with_for_update()
     )
     legacy = result.scalar_one_or_none()
 
     if legacy is None:
+        if await _already_restored(user_id, db):
+            return RestoreResult(status=RestoreStatus.ALREADY_RESTORED)
         return RestoreResult(status=RestoreStatus.NO_MATCH)
 
     # 4. Link legacy user ID to current user
@@ -171,7 +183,15 @@ async def try_restore_legacy_credits(
     legacy.balance = 0
     legacy.claimed_at = datetime.now(UTC)
 
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        # uq_credit_transactions_legacy_import_user: a concurrent request of this
+        # account restored another legacy record first
+        if integrity_constraint_name(exc) != "uq_credit_transactions_legacy_import_user":
+            raise
+        await db.rollback()
+        return RestoreResult(status=RestoreStatus.ALREADY_RESTORED)
 
     logger.info(
         "Legacy credits restored: user=%s amount=%d old_user_id=%d",

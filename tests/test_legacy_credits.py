@@ -257,3 +257,122 @@ async def test_empty_license_returns_422(app_client, db_session):
     )
 
     assert resp.status_code == 422
+
+
+# --- Concurrent restores: real parallel sessions on PostgreSQL ---
+
+
+async def _concurrent_restores(fake_redis, claims):
+    """Seed users and legacy rows in committed state, then run one restore per
+    (user_index, phone, license) claim concurrently, each in its own session.
+
+    Returns (results, legacy_import_amounts). All seeded rows are removed afterwards.
+    """
+    import asyncio
+    import uuid
+
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.models.credit_balance import CreditBalance
+    from app.services.legacy_credit_service import try_restore_legacy_credits
+    from tests.conftest import _test_engine
+
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+    user_ids = [uuid.uuid4() for _ in range(2)]
+    rows = {(phone, lic) for _, phone, lic in claims}
+    async with maker() as s:
+        for uid in user_ids:
+            s.add(User(id=uid, email=f"race-{uid.hex[:8]}@example.com", password_hash="x"))
+        await s.flush()
+        for uid in user_ids:
+            s.add(CreditBalance(user_id=uid, balance=0))
+        for phone, lic in rows:
+            s.add(
+                LegacyCredit(old_user_id=1546, phone_number=phone, license_number=lic, balance=50)
+            )
+        await s.commit()
+
+    async def restore(user_index, phone, lic):
+        async with maker() as s:
+            result = await try_restore_legacy_credits(
+                user_ids[user_index], phone, lic, s, fake_redis
+            )
+            await s.commit()
+            return result
+
+    try:
+        results = await asyncio.gather(*(restore(*c) for c in claims))
+        async with maker() as s:
+            tx = await s.execute(
+                select(CreditTransaction.amount).where(
+                    CreditTransaction.user_id.in_(user_ids),
+                    CreditTransaction.type == TransactionType.LEGACY_IMPORT,
+                )
+            )
+            amounts = sorted(tx.scalars().all())
+        return results, amounts
+    finally:
+        async with maker() as s:
+            await s.execute(
+                delete(CreditTransaction).where(CreditTransaction.user_id.in_(user_ids))
+            )
+            await s.execute(delete(CreditBalance).where(CreditBalance.user_id.in_(user_ids)))
+            for phone, lic in rows:
+                await s.execute(
+                    delete(LegacyCredit).where(
+                        LegacyCredit.phone_number == phone, LegacyCredit.license_number == lic
+                    )
+                )
+            await s.execute(delete(User).where(User.id.in_(user_ids)))
+            await s.commit()
+
+
+async def test_concurrent_restore_by_two_users_credits_legacy_balance_once(fake_redis):
+    _, amounts = await _concurrent_restores(
+        fake_redis, [(0, "+15550000001", "RACE-LIC-1"), (1, "+15550000001", "RACE-LIC-1")]
+    )
+    assert amounts == [50]
+
+
+async def test_concurrent_restore_by_same_user_credits_once(fake_redis):
+    _, amounts = await _concurrent_restores(
+        fake_redis, [(0, "+15550000002", "RACE-LIC-2"), (0, "+15550000002", "RACE-LIC-2")]
+    )
+    assert amounts == [50]
+
+
+async def test_concurrent_restore_of_two_records_by_one_user_restores_once(fake_redis):
+    """One account restores at most one legacy record, also under concurrency."""
+    from app.services.legacy_credit_service import RestoreStatus
+
+    results, amounts = await _concurrent_restores(
+        fake_redis, [(0, "+15550000003", "RACE-LIC-3"), (0, "+15550000004", "RACE-LIC-4")]
+    )
+    assert amounts == [50]
+    assert sorted(r.status for r in results) == sorted(
+        [RestoreStatus.SUCCESS, RestoreStatus.ALREADY_RESTORED]
+    )
+
+
+async def test_restore_other_integrity_error_is_raised(app_client, db_session, fake_redis):
+    """Only the one-restore-per-account index means ALREADY_RESTORED."""
+    from unittest.mock import AsyncMock, patch
+
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    from app.services.legacy_credit_service import try_restore_legacy_credits
+
+    reg = await _register(app_client, "restore-integrity@example.com")
+    await _seed_legacy(db_session, phone="+15550000005", license_num="RACE-LIC-5")
+
+    with (
+        patch.object(
+            db_session, "flush", AsyncMock(side_effect=IntegrityError("x", {}, Exception()))
+        ),
+        pytest.raises(IntegrityError),
+    ):
+        await try_restore_legacy_credits(
+            UUID(reg["user_id"]), "+15550000005", "RACE-LIC-5", db_session, fake_redis
+        )
