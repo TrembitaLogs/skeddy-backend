@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, func
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -49,4 +49,11 @@ class CreditTransaction(Base):
     __table_args__ = (
         Index("idx_credit_transactions_user_created", "user_id", created_at.desc()),
         Index("idx_credit_transactions_reference", "reference_id"),
+        # One PURCHASE credit per purchase order (database backstop against double credit)
+        Index(
+            "uq_credit_transactions_purchase_reference",
+            "reference_id",
+            unique=True,
+            postgresql_where=text("type = 'PURCHASE'"),
+        ),
     )

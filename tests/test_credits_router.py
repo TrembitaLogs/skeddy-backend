@@ -25,6 +25,7 @@ import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlalchemy import select
 
 from app.models.app_config import AppConfig
@@ -1404,3 +1405,213 @@ async def test_purchase_consume_network_error_returns_503(
     )
     order = result.scalar_one()
     assert order.status == PurchaseStatus.FAILED.value
+
+
+# ---------------------------------------------------------------------------
+# Stale-order race: a concurrent request finalizes the order while this
+# request still holds the PENDING order it loaded earlier.
+# ---------------------------------------------------------------------------
+
+
+async def _pending_order_finalized_during_verify(db_session, auth, token):
+    """Create a PENDING order, and a verify side effect that finalizes it behind the
+    request's back (raw SQL, so the request's loaded ORM object stays PENDING)."""
+    from sqlalchemy import text
+
+    db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
+    order = PurchaseOrder(
+        user_id=auth.user_id,
+        product_id="credits_10",
+        purchase_token=token,
+        credits_amount=10,
+        status=PurchaseStatus.PENDING.value,
+    )
+    db_session.add(order)
+    await db_session.flush()
+    order_id = order.id
+    db_session.expunge(order)
+
+    async def finalize_concurrently(*_args):
+        await db_session.execute(
+            text(
+                "UPDATE purchase_orders SET status = 'VERIFIED', verified_at = now(), "
+                "google_order_id = 'GPA.stale-race' WHERE id = :id"
+            ),
+            {"id": order_id},
+        )
+
+    return order_id, finalize_concurrently
+
+
+async def _purchase_tx_count(db_session, order_id):
+    result = await db_session.execute(
+        select(CreditTransaction).where(
+            CreditTransaction.reference_id == order_id,
+            CreditTransaction.type == TransactionType.PURCHASE,
+        )
+    )
+    return len(result.scalars().all())
+
+
+async def _order_status(db_session, order_id):
+    from sqlalchemy import text
+
+    result = await db_session.execute(
+        text("SELECT status FROM purchase_orders WHERE id = :id"), {"id": order_id}
+    )
+    return result.scalar_one()
+
+
+async def test_purchase_stale_pending_already_consumed_does_not_recredit(
+    authenticated_client, db_session, fake_redis
+):
+    """Google reports already_consumed because a concurrent request finished the
+    purchase. The stale request must not move VERIFIED back to CONSUMED and credit again."""
+    auth = authenticated_client
+    order_id, finalize = await _pending_order_finalized_during_verify(
+        db_session, auth, "stale-already-consumed-token"
+    )
+    already_consumed = GooglePurchaseResult(
+        order_id="GPA.stale-race",
+        purchase_state=0,
+        consumption_state=1,
+        acknowledgement_state=0,
+        purchase_time_millis="1708700000000",
+        already_consumed=True,
+    )
+    mock_svc = _mock_gp_service()
+
+    async def verify(*args):
+        await finalize(*args)
+        return already_consumed
+
+    mock_svc.verify_purchase = AsyncMock(side_effect=verify)
+
+    with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
+        resp = await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "stale-already-consumed-token"},
+            headers=auth.headers,
+        )
+
+    assert resp.status_code == 200
+    assert await _purchase_tx_count(db_session, order_id) == 0
+    assert await _order_status(db_session, order_id) == PurchaseStatus.VERIFIED.value
+
+
+async def test_purchase_stale_pending_consume_error_keeps_verified(
+    authenticated_client, db_session, fake_redis
+):
+    """A consume error in the stale request must not overwrite a VERIFIED order with
+    FAILED (a FAILED order is re-processed and credited again on retry)."""
+    auth = authenticated_client
+    order_id, finalize = await _pending_order_finalized_during_verify(
+        db_session, auth, "stale-consume-error-token"
+    )
+    mock_svc = _mock_gp_service()
+    default_result = mock_svc.verify_purchase.return_value
+
+    async def verify(*args):
+        await finalize(*args)
+        return default_result
+
+    mock_svc.verify_purchase = AsyncMock(side_effect=verify)
+    mock_svc.consume_purchase = AsyncMock(side_effect=ConnectionError("Network unreachable"))
+
+    with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
+        await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "stale-consume-error-token"},
+            headers=auth.headers,
+        )
+
+    assert await _order_status(db_session, order_id) == PurchaseStatus.VERIFIED.value
+    assert await _purchase_tx_count(db_session, order_id) == 0
+
+
+# ---------------------------------------------------------------------------
+# A purchase token already bound to another account is rejected.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [PurchaseStatus.PENDING.value, PurchaseStatus.VERIFIED.value])
+async def test_purchase_token_of_other_user_returns_409(
+    authenticated_client, db_session, fake_redis, status
+):
+    """A token whose order belongs to another account must not be finalized or
+    reported as credited for the caller."""
+    from app.models.user import User
+
+    auth = authenticated_client
+    db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
+    owner = User(email="token-owner@example.com", password_hash="hash")
+    db_session.add(owner)
+    await db_session.flush()
+    db_session.add(
+        PurchaseOrder(
+            user_id=owner.id,
+            product_id="credits_10",
+            purchase_token="other-user-token",
+            credits_amount=10,
+            status=status,
+        )
+    )
+    await db_session.flush()
+    mock_svc = _mock_gp_service()
+
+    with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
+        resp = await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "other-user-token"},
+            headers=auth.headers,
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "PURCHASE_TOKEN_CONFLICT"
+    mock_svc.verify_purchase.assert_not_called()
+    mock_svc.consume_purchase.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Database backstop: one PURCHASE credit per order.
+# ---------------------------------------------------------------------------
+
+
+async def test_purchase_consumed_order_already_credited_is_not_credited_again(
+    authenticated_client, db_session, fake_redis
+):
+    """If a PURCHASE transaction for the order already exists, finalizing a CONSUMED
+    order marks it VERIFIED without a second credit."""
+    auth = authenticated_client
+    db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
+    order = PurchaseOrder(
+        user_id=auth.user_id,
+        product_id="credits_10",
+        purchase_token="already-credited-token",
+        credits_amount=10,
+        status=PurchaseStatus.CONSUMED.value,
+    )
+    db_session.add(order)
+    await db_session.flush()
+    db_session.add(
+        CreditTransaction(
+            user_id=auth.user_id,
+            type=TransactionType.PURCHASE,
+            amount=10,
+            balance_after=20,
+            reference_id=order.id,
+        )
+    )
+    await db_session.commit()
+    order_id = order.id
+
+    with patch("app.routers.credits._create_google_play_service", return_value=_mock_gp_service()):
+        resp = await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "already-credited-token"},
+            headers=auth.headers,
+        )
+
+    assert resp.status_code == 200
+    assert await _purchase_tx_count(db_session, order_id) == 1
+    assert await _order_status(db_session, order_id) == PurchaseStatus.VERIFIED.value

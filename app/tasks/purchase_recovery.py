@@ -17,7 +17,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
@@ -121,14 +121,29 @@ async def recover_order(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
     # add_credits may raise HTTPException(503) on lock timeout; the caller's
     # except-handler lets the session context manager rollback, keeping the
     # order CONSUMED for the next recovery cycle.
-    new_balance = await add_credits(
-        user_id=order_user_id,
-        amount=order_credits,
-        tx_type=TransactionType.PURCHASE,
-        reference_id=order_id,
-        db=db,
-        redis=redis,
-    )
+    try:
+        new_balance = await add_credits(
+            user_id=order_user_id,
+            amount=order_credits,
+            tx_type=TransactionType.PURCHASE,
+            reference_id=order_id,
+            db=db,
+            redis=redis,
+        )
+    except IntegrityError:
+        # uq_credit_transactions_purchase_reference: already credited, only close the order
+        await db.rollback()
+        await db.execute(
+            update(PurchaseOrder)
+            .where(
+                PurchaseOrder.id == order_id,
+                PurchaseOrder.status == PurchaseStatus.CONSUMED.value,
+            )
+            .values(status=PurchaseStatus.VERIFIED.value, verified_at=func.now())
+        )
+        await db.commit()
+        logger.warning("PURCHASE_ALREADY_CREDITED: order_id=%s", order_id)
+        return False
 
     logger.info(
         "PURCHASE_RECOVERED: order_id=%s, user_id=%s, product_id=%s, credits=%d, new_balance=%d",
