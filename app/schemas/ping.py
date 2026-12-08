@@ -1,15 +1,29 @@
 from datetime import datetime
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
+
+# The Search App resends the same stats until a ping succeeds, so oversized
+# accept_failures are trimmed rather than rejected (a 422 would block the device).
+MAX_ACCEPT_FAILURES_PER_PING = 100
+_ACCEPT_FAILURE_STR_MAX = 100  # matches the String(100) DB columns
+
+
+def _truncate(value: object) -> object:
+    return value[:_ACCEPT_FAILURE_STR_MAX] if isinstance(value, str) else value
+
+
+def _keep_most_recent(value: object) -> object:
+    return value[-MAX_ACCEPT_FAILURES_PER_PING:] if isinstance(value, list) else value
 
 
 class AcceptFailureItem(BaseModel):
     """Single accept failure entry reported by search device."""
 
-    reason: str
+    reason: Annotated[str, BeforeValidator(_truncate)]
     ride_price: float | None = None
-    pickup_time: str | None = None
+    pickup_time: Annotated[str | None, BeforeValidator(_truncate)] = None
     timestamp: datetime
 
 
@@ -27,7 +41,7 @@ class PingStats(BaseModel):
     batch_id: str
     cycles_since_last_ping: int = Field(ge=0)
     rides_found: int = Field(ge=0)
-    accept_failures: list[AcceptFailureItem] = []
+    accept_failures: Annotated[list[AcceptFailureItem], BeforeValidator(_keep_most_recent)] = []
 
 
 class RideStatusReport(BaseModel):

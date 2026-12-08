@@ -1,5 +1,5 @@
 import uuid
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
@@ -37,6 +37,7 @@ from app.services.ping_service import (
     update_device_state,
     validate_timezone,
 )
+from app.tasks.data_cleanup import RETENTION_WEEKS
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1062,7 +1063,7 @@ async def test_save_accept_failures_user_id_linked(db_session):
 @pytest.mark.asyncio
 async def test_save_accept_failures_reported_at_from_timestamp(db_session):
     user = await _create_user_for_failures(db_session)
-    client_timestamp = datetime(2024, 6, 15, 8, 45, tzinfo=UTC)
+    client_timestamp = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0)
     failures = [_make_failure_item(timestamp=client_timestamp)]
 
     await save_accept_failures(db_session, user.id, failures)
@@ -1072,6 +1073,26 @@ async def test_save_accept_failures_reported_at_from_timestamp(db_session):
     record = db_result.scalars().one()
 
     assert record.reported_at == client_timestamp
+
+
+@pytest.mark.asyncio
+async def test_save_accept_failures_clamps_reported_at_to_retention_window(db_session):
+    """Client timestamps outside [now - retention, now] are clamped, so cleanup can delete them."""
+    user = await _create_user_for_failures(db_session)
+    failures = [
+        _make_failure_item(reason="future", timestamp=datetime(9999, 12, 31, tzinfo=UTC)),
+        _make_failure_item(reason="ancient", timestamp=datetime(2000, 1, 1, tzinfo=UTC)),
+    ]
+    before = datetime.now(UTC)
+
+    await save_accept_failures(db_session, user.id, failures)
+
+    after = datetime.now(UTC)
+    stmt = select(AcceptFailureModel).where(AcceptFailureModel.user_id == user.id)
+    records = {r.reason: r for r in (await db_session.execute(stmt)).scalars().all()}
+    assert before <= records["future"].reported_at <= after
+    assert records["ancient"].reported_at >= before - timedelta(weeks=RETENTION_WEEKS)
+    assert records["ancient"].reported_at <= after - timedelta(weeks=RETENTION_WEEKS)
 
 
 # --- Test 8: DB error → return 0, session remains usable ---
@@ -1098,8 +1119,8 @@ async def test_save_accept_failures_db_error_returns_zero(db_session):
 @pytest.mark.asyncio
 async def test_save_accept_failures_integration_records_in_db(db_session):
     user = await _create_user_for_failures(db_session)
-    ts1 = datetime(2024, 3, 13, 10, 0, tzinfo=UTC)
-    ts2 = datetime(2024, 3, 13, 10, 15, tzinfo=UTC)
+    ts1 = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0)
+    ts2 = ts1 + timedelta(minutes=15)
     failures = [
         _make_failure_item(
             reason="AcceptButtonNotFound",

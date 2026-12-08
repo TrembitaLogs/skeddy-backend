@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas.ping import (
+    MAX_ACCEPT_FAILURES_PER_PING,
     AcceptFailureItem,
     DeviceHealth,
     DeviceLocation,
@@ -170,6 +171,35 @@ class TestPingStats:
         with pytest.raises(ValidationError) as exc_info:
             PingStats(batch_id="b", cycles_since_last_ping=0)
         assert "rides_found" in str(exc_info.value)
+
+
+class TestAcceptFailureBounds:
+    """Oversized accept_failures are trimmed, never rejected.
+
+    The Search App resends the same stats until a ping succeeds, so a 422 here
+    would block that device's pings permanently.
+    """
+
+    @staticmethod
+    def _item(i: int = 0, **overrides) -> dict:
+        item = {"reason": f"r{i}", "timestamp": "2026-12-01T10:00:00Z"}
+        item.update(overrides)
+        return item
+
+    def test_list_keeps_most_recent_items(self):
+        stats = PingStats(
+            batch_id="b",
+            cycles_since_last_ping=0,
+            rides_found=0,
+            accept_failures=[self._item(i) for i in range(150)],
+        )
+        assert len(stats.accept_failures) == MAX_ACCEPT_FAILURES_PER_PING
+        assert stats.accept_failures[-1].reason == "r149"
+
+    def test_long_strings_are_truncated(self):
+        item = AcceptFailureItem(**self._item(reason="x" * 500, pickup_time="y" * 500))
+        assert item.reason == "x" * 100
+        assert item.pickup_time == "y" * 100
 
 
 class TestAcceptFailureItem:

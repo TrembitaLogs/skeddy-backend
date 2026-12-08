@@ -1,5 +1,6 @@
 import logging
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.accept_failure import AcceptFailure as AcceptFailureModel
 from app.schemas.ping import AcceptFailureItem, PingStats
+from app.tasks.data_cleanup import RETENTION_WEEKS
 
 logger = logging.getLogger(__name__)
 
@@ -99,13 +101,23 @@ async def save_accept_failures(
     if not failures:
         return 0
 
+    # Clamp client timestamps into the retention window, so a far-future value
+    # cannot keep rows out of the retention cleanup forever.
+    now = datetime.now(UTC)
+    oldest = now - timedelta(weeks=RETENTION_WEEKS)
+
+    def _reported_at(ts: datetime) -> datetime:
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        return min(max(ts, oldest), now)
+
     records = [
         AcceptFailureModel(
             user_id=user_id,
             reason=failure.reason,
             ride_price=failure.ride_price,
             pickup_time=failure.pickup_time,
-            reported_at=failure.timestamp,
+            reported_at=_reported_at(failure.timestamp),
         )
         for failure in failures
     ]
