@@ -1347,17 +1347,29 @@ async def test_create_ride_invalid_timezone_not_rejected(app_client):
     assert resp.status_code == 201
 
 
-async def test_create_ride_oversized_timezone_returns_422(app_client):
-    """POST /rides with a timezone over 64 chars -> 422 (it is logged verbatim)."""
+async def test_create_ride_timezone_length_boundary(app_client):
+    """POST /rides: a 64-char timezone is accepted (UTC fallback), 65 chars -> 422
+    (the value is logged verbatim)."""
     await _register(app_client, email="tz-long@example.com")
     pairing = await _pair_device(app_client, "tz-long@example.com", device_id="tz-long-dev")
+    headers = _device_headers(pairing["device_token"], "tz-long-dev")
 
-    resp = await app_client.post(
+    with patch(
+        "app.services.ride_service.billing.send_push", new_callable=AsyncMock, return_value=True
+    ):
+        at_limit = await app_client.post(
+            RIDES_URL,
+            json=_ride_body(idempotency_key=str(uuid4()), timezone="A" * 64),
+            headers=headers,
+        )
+    assert at_limit.status_code == 201
+
+    over_limit = await app_client.post(
         RIDES_URL,
         json=_ride_body(idempotency_key=str(uuid4()), timezone="A" * 65),
-        headers=_device_headers(pairing["device_token"], "tz-long-dev"),
+        headers=headers,
     )
-    assert resp.status_code == 422
+    assert over_limit.status_code == 422
 
 
 # ---------------------------------------------------------------------------
