@@ -57,6 +57,7 @@ class ConsumeRequest:
     order: PurchaseOrder
     gp_result: "GooglePurchaseResult"
     product_id: str
+    credits_amount: int
     purchase_token: str
     user_id: UUID
     redis: Redis
@@ -202,7 +203,7 @@ async def _finalize_purchase(
 
 
 async def _set_order_status(
-    order_id: UUID, status: str, db: AsyncSession, **values: str | None
+    order_id: UUID, status: str, db: AsyncSession, **values: str | int | None
 ) -> bool:
     """Move a PENDING/FAILED order to `status` and commit.
 
@@ -235,8 +236,9 @@ async def _resume_advanced_order(
     response: Response,
 ) -> PurchaseResponse:
     """Continue from the state a concurrent request left the order in."""
-    result = await db.execute(select(PurchaseOrder.status).where(PurchaseOrder.id == order.id))
-    status = result.scalar_one()
+    # Reload the row: the request that advanced it also wrote the verified product/amount.
+    await db.refresh(order)
+    status = order.status
     if status == PurchaseStatus.VERIFIED.value:
         current_balance = await get_balance(user_id, db, redis)
         response.status_code = 200
@@ -278,8 +280,6 @@ async def _resolve_or_create_order(
             )
         if order.status == PurchaseStatus.CONSUMED.value:
             return await _finalize_purchase(order, user_id, db, redis, response)
-        order.credits_amount = credits_amount
-        order.product_id = product_id
         return order
 
     order = PurchaseOrder(
@@ -345,6 +345,21 @@ async def _verify_with_google_play(
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
 
 
+def _verified_binding(req: ConsumeRequest) -> dict[str, str | int | None]:
+    """Columns written with the CONSUMED transition.
+
+    The product and amount come from this request, whose SKU Google just verified for
+    the token, and are written only by the conditional status UPDATE. A request whose
+    SKU Google rejects never changes them, and a wrong SKU on an earlier attempt is
+    corrected by the first verified retry.
+    """
+    return {
+        "google_order_id": req.gp_result.order_id,
+        "product_id": req.product_id,
+        "credits_amount": req.credits_amount,
+    }
+
+
 async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> PurchaseResponse:
     """Handle Google consume flow: already_consumed recovery, consume API, persist CONSUMED, finalize."""
     # Already consumed by Google (crash recovery path)
@@ -354,7 +369,7 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
                 req.order.id,
                 PurchaseStatus.CONSUMED.value,
                 db,
-                google_order_id=req.gp_result.order_id,
+                **_verified_binding(req),
             )
         except IntegrityError:
             await db.rollback()
@@ -368,6 +383,7 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
             return await _resume_advanced_order(
                 req.order, req.user_id, db, req.redis, req.response
             )
+        await db.refresh(req.order)
         return await _finalize_purchase(req.order, req.user_id, db, req.redis, req.response)
 
     # Consume purchase via Google Play API
@@ -403,7 +419,7 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
             req.order.id,
             PurchaseStatus.CONSUMED.value,
             db,
-            google_order_id=req.gp_result.order_id,
+            **_verified_binding(req),
         )
     except IntegrityError:
         await db.rollback()
@@ -414,6 +430,7 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
     if not moved:
         return await _resume_advanced_order(req.order, req.user_id, db, req.redis, req.response)
 
+    await db.refresh(req.order)
     return await _finalize_purchase(req.order, req.user_id, db, req.redis, req.response)
 
 
@@ -506,6 +523,7 @@ async def purchase_credits(
             order=order,
             gp_result=gp_result,
             product_id=body.product_id,
+            credits_amount=product.credits,
             purchase_token=body.purchase_token,
             user_id=current_user.id,
             redis=redis,
