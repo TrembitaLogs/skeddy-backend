@@ -8,6 +8,7 @@ Covers:
 
 import hashlib
 import json
+from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
@@ -250,3 +251,48 @@ async def test_failed_guess_does_not_resurrect_invalidated_code(real_redis):
     finally:
         sync_redis.close()
         await delete_reset_code(real_redis, email)
+
+
+async def test_guess_during_reissue_does_not_kill_new_code(fake_redis):
+    """A guess landing while a new code is being stored must not delete it.
+
+    The previous code's counter is exhausted; a guess that runs right after the
+    new code is written must count against the new code, not the stale counter.
+    """
+    email = "reissue@example.com"
+    key = f"reset_code:{email}"
+    await store_reset_code(fake_redis, email, "111111")
+    for _ in range(settings.RESET_CODE_MAX_ATTEMPTS):
+        await fake_redis.incr(f"{key}:attempts")
+
+    real_setex = fake_redis.setex.side_effect
+
+    async def setex_then_guess(k, ttl, value):
+        await real_setex(k, ttl, value)
+        if k == key:
+            with pytest.raises(HTTPException):
+                await verify_reset_code(fake_redis, email, "000000")
+
+    fake_redis.setex.side_effect = setex_then_guess
+    await store_reset_code(fake_redis, email, "222222")
+
+    stored = await fake_redis.get(key)
+    assert stored is not None
+    assert json.loads(stored)["code_hash"] == hashlib.sha256(b"222222").hexdigest()
+
+
+async def test_code_stored_before_counter_existed_keeps_its_cap(fake_redis):
+    """A code whose JSON already records failures (no counter key) keeps its cap."""
+    email = "legacy@example.com"
+    key = f"reset_code:{email}"
+    code_hash = hashlib.sha256(b"847291").hexdigest()
+    prior = settings.RESET_CODE_MAX_ATTEMPTS - 1
+    await fake_redis.setex(key, 900, json.dumps({"code_hash": code_hash, "attempts": prior}))
+
+    with (
+        patch("app.services.auth_service.time.time", return_value=10**10),
+        pytest.raises(HTTPException),
+    ):
+        await verify_reset_code(fake_redis, email, "000000")
+
+    assert json.loads(await fake_redis.get(key))["attempts"] == prior + 1

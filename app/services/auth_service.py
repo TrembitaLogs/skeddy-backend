@@ -94,10 +94,12 @@ async def clear_login_attempts(redis: Redis, email: str) -> None:
 
 # --- Password reset code Redis key schema (code-based) ---
 # reset_code:{email} → JSON {"code_hash": "sha256...", "attempts": 0}
+# reset_code:{email}:attempts → atomic attempt counter (same TTL as the code)
 _RESET_CODE_PREFIX = "reset_code:"
 
 # --- Email verification code Redis key schema (code-based) ---
 # verify_code:{user_id} → JSON {"code_hash": "sha256...", "attempts": 0}
+# verify_code:{user_id}:attempts → atomic attempt counter (same TTL as the code)
 _VERIFY_CODE_PREFIX = "verify_code:"
 
 
@@ -230,12 +232,14 @@ async def store_reset_code(redis: Redis, email: str, code: str) -> None:
     """
     code_hash = hashlib.sha256(code.encode()).hexdigest()
     key = f"{_RESET_CODE_PREFIX}{email}"
+    # Reset the counter before publishing, so a stale exhausted counter never
+    # coexists with the new code.
+    await redis.set(_attempts_key(key), 0, ex=settings.RESET_CODE_TTL)
     await redis.setex(
         key,
         settings.RESET_CODE_TTL,
         json.dumps({"code_hash": code_hash, "attempts": 0}),
     )
-    await redis.delete(_attempts_key(key))
 
 
 async def _verify_code(
@@ -271,8 +275,8 @@ async def _verify_code(
     # cannot all read the same stale counter and exceed ``max_attempts``.
     attempts_key = _attempts_key(key)
     attempt = await redis.incr(attempts_key)
-    ttl = await redis.ttl(key)
     if attempt == 1:
+        ttl = await redis.ttl(key)
         await redis.expire(attempts_key, ttl if ttl > 0 else 1)
     if attempt > max_attempts:
         # Keep the counter (it expires with the code) so the code stays
@@ -283,7 +287,8 @@ async def _verify_code(
     code_hash = hashlib.sha256(code.encode()).hexdigest()
 
     if not secrets.compare_digest(code_hash, data["code_hash"]):
-        data["attempts"] = attempt
+        # max(): codes stored before the counter existed keep their recorded failures.
+        data["attempts"] = max(attempt, data["attempts"] + 1)
         data["last_failed_at"] = time.time()
         # XX: never recreate a code that was invalidated or expired meanwhile.
         await redis.set(key, json.dumps(data), xx=True, keepttl=True)
@@ -325,8 +330,9 @@ async def store_verify_code(
     if new_email is not None:
         data["new_email"] = new_email
     key = f"{_VERIFY_CODE_PREFIX}{user_id}"
+    # Reset the counter before publishing (see store_reset_code).
+    await redis.set(_attempts_key(key), 0, ex=settings.VERIFY_CODE_TTL)
     await redis.setex(key, settings.VERIFY_CODE_TTL, json.dumps(data))
-    await redis.delete(_attempts_key(key))
 
 
 async def verify_verify_code(redis: Redis, user_id: str, code: str) -> bool:
