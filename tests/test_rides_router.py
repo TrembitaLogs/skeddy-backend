@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
@@ -265,6 +266,28 @@ async def test_create_ride_oversized_ride_data_field_returns_422(app_client, fie
         RIDES_URL,
         json=body,
         headers=_device_headers(pairing["device_token"], device_id),
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"], ids=["nul", "lone-surrogate"])
+async def test_create_ride_unstorable_ride_data_string_returns_422(app_client, bad):
+    """Strings Postgres JSONB cannot store are rejected up front, not with a 500."""
+    email = f"ride-bad-{len(bad)}-{ord(bad[1])}@example.com"
+    device_id = f"ride-bad-{ord(bad[1])}"
+    await _register(app_client, email=email)
+    pairing = await _pair_device(app_client, email, device_id=device_id)
+    body = _ride_body()
+    body["ride_data"]["pickup_location"] = bad
+
+    # json.dumps escapes to ASCII (\u0000, \ud800), as a real client would send it.
+    resp = await app_client.post(
+        RIDES_URL,
+        content=json.dumps(body),
+        headers={
+            **_device_headers(pairing["device_token"], device_id),
+            "Content-Type": "application/json",
+        },
     )
     assert resp.status_code == 422
 

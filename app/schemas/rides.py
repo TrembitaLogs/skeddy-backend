@@ -19,6 +19,16 @@ class RideData(BaseModel):
     distance: str | None = Field(default=None, max_length=50)
     rider_name: str | None = Field(default=None, max_length=200)
 
+    @field_validator(
+        "pickup_time", "pickup_location", "dropoff_location", "duration", "distance", "rider_name"
+    )
+    @classmethod
+    def validate_storable(cls, v: str | None) -> str | None:
+        # Postgres JSONB rejects the NUL character (lone surrogates already fail JSON parsing).
+        if v is not None and "\x00" in v:
+            raise ValueError("must not contain the NUL character")
+        return v
+
 
 class CreateRideRequest(BaseModel):
     """Request schema for POST /rides from search device."""
