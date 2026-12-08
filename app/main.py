@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from redis.exceptions import RedisError
 from sentry_sdk.integrations.fastapi import FastApiIntegration
+from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
@@ -61,6 +62,13 @@ def init_sentry() -> bool:
         traces_sample_rate=settings.SENTRY_TRACES_SAMPLE_RATE,
         send_default_pii=False,
         integrations=[FastApiIntegration()],
+        # Request bodies and frame locals carry passwords, reset codes and tokens.
+        include_local_variables=False,
+        max_request_body_size="never",
+        # Custom auth headers are not in the SDK's default sensitive list.
+        event_scrubber=EventScrubber(
+            denylist=[*DEFAULT_DENYLIST, "x-admin-secret", "x-device-token"]
+        ),
     )
     return True
 

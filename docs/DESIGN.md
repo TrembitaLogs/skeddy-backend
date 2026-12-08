@@ -224,7 +224,7 @@ Full details deferred to `AUTH.md` (Task 16). Summary:
 
 ## Observability
 
-- **Error tracking:** Sentry with `FastApiIntegration`; enabled when `SENTRY_DSN` is set. Background task crashes reported via `task_supervisor.py`.
+- **Error tracking:** Sentry with `FastApiIntegration`; enabled when `SENTRY_DSN` is set. Background task crashes reported via `task_supervisor.py`. Events carry no frame locals and no request bodies; `X-Admin-Secret` and `X-Device-Token` headers are scrubbed (see `init_sentry` in `app/main.py`).
 - **Structured logs:** `python-json-logger` produces JSON lines; `DEBUG` env var controls log level.
 - **Request correlation:** `RequestIdMiddleware` injects a UUID `X-Request-ID` on every request; included in log records for tracing.
 - **Health endpoint:** `GET /health` — returns `{"status": "ok"|"degraded"}` with optional per-component detail gated by admin secret. Rate-limited to 30 req/min per IP.

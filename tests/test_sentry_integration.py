@@ -50,3 +50,88 @@ class TestSentryIntegration:
             init_sentry()
 
         assert mock_init.call_args.kwargs["release"] is None
+
+
+async def test_sentry_events_do_not_carry_request_secrets():
+    """Error and transaction events must not contain passwords, tokens or secret headers.
+
+    Runs the real init_sentry() with a local in-memory transport (no network) and
+    raises inside an endpoint that received credentials in the body and headers.
+    """
+    import json
+
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+    from httpx import ASGITransport, AsyncClient
+    from pydantic import BaseModel
+
+    events: list[dict] = []
+
+    class CaptureTransport(sentry_sdk.transport.Transport):
+        def capture_envelope(self, envelope):
+            for item in envelope.items:
+                if item.type in ("event", "transaction"):
+                    events.append(item.payload.json)
+
+    real_init = sentry_sdk.init
+
+    def init_with_capture(**kwargs):
+        return real_init(**kwargs, transport=CaptureTransport)
+
+    with (
+        patch("app.main.sentry_sdk.init", side_effect=init_with_capture),
+        patch("app.main.settings") as mock_settings,
+    ):
+        mock_settings.SENTRY_DSN = "https://examplePublicKey@o0.ingest.sentry.io/0"
+        mock_settings.ENVIRONMENT = "test"
+        mock_settings.APP_VERSION = "dev"
+        mock_settings.SENTRY_TRACES_SAMPLE_RATE = 1.0
+        assert init_sentry() is True
+
+    app = FastAPI()
+
+    class Credentials(BaseModel):
+        email: str
+        password: str
+        new_password: str
+        refresh_token: str
+        code: str
+
+    @app.exception_handler(Exception)
+    async def handler(request: Request, exc: Exception):
+        sentry_sdk.capture_exception(exc)
+        return JSONResponse({"error": "INTERNAL_ERROR"}, status_code=500)
+
+    @app.post("/boom")
+    async def boom(body: Credentials):
+        raise RuntimeError("boom")
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        await client.post(
+            "/boom",
+            json={
+                "email": "user@example.test",
+                "password": "secret-password-1",
+                "new_password": "secret-password-2",
+                "refresh_token": "secret-refresh-token",
+                "code": "secret-reset-code",
+            },
+            headers={
+                "X-Admin-Secret": "secret-admin-header",
+                "X-Device-Token": "secret-device-token",
+            },
+        )
+    sentry_sdk.flush()
+
+    assert any(e.get("exception") for e in events), "error event was not captured"
+    payload = json.dumps(events)
+    for secret in (
+        "secret-password-1",
+        "secret-password-2",
+        "secret-refresh-token",
+        "secret-reset-code",
+        "secret-admin-header",
+        "secret-device-token",
+    ):
+        assert secret not in payload, secret
