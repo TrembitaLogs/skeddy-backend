@@ -83,6 +83,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "INVALID_PRODUCT_CONFIG": "Invalid product configuration",
     "INVALID_PURCHASE_TOKEN": "Invalid Google Play purchase token",
     "ORDER_STATE_CONFLICT": "Order state conflict, retry safe",
+    "PURCHASE_TOKEN_CONFLICT": "Purchase token belongs to another account",
     "ALREADY_RESTORED": "Purchase already restored",
     "NO_MATCH": "No matching purchase found",
     # Schedule / ping
@@ -158,6 +159,9 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     ),
     "ORDER_STATE_CONFLICT": (
         "Optimistic-lock conflict during purchase finalization — retry safe."
+    ),
+    "PURCHASE_TOKEN_CONFLICT": (
+        "`purchase_token` is already bound to an order of another account."
     ),
     "ALREADY_RESTORED": (
         "Purchase token has already been redeemed (idempotent restore returns the same response)."

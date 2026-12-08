@@ -17,14 +17,14 @@ from uuid import UUID
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.credit_transaction import TransactionType
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
-from app.services.credit_service import add_credits
+from app.services.credit_service import add_credits, is_duplicate_purchase_credit
 
 logger = logging.getLogger(__name__)
 
@@ -121,14 +121,31 @@ async def recover_order(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
     # add_credits may raise HTTPException(503) on lock timeout; the caller's
     # except-handler lets the session context manager rollback, keeping the
     # order CONSUMED for the next recovery cycle.
-    new_balance = await add_credits(
-        user_id=order_user_id,
-        amount=order_credits,
-        tx_type=TransactionType.PURCHASE,
-        reference_id=order_id,
-        db=db,
-        redis=redis,
-    )
+    try:
+        new_balance = await add_credits(
+            user_id=order_user_id,
+            amount=order_credits,
+            tx_type=TransactionType.PURCHASE,
+            reference_id=order_id,
+            db=db,
+            redis=redis,
+        )
+    except IntegrityError as exc:
+        if not is_duplicate_purchase_credit(exc):
+            raise
+        # Already credited: only close the order
+        await db.rollback()
+        await db.execute(
+            update(PurchaseOrder)
+            .where(
+                PurchaseOrder.id == order_id,
+                PurchaseOrder.status == PurchaseStatus.CONSUMED.value,
+            )
+            .values(status=PurchaseStatus.VERIFIED.value, verified_at=func.now())
+        )
+        await db.commit()
+        logger.warning("PURCHASE_ALREADY_CREDITED: order_id=%s", order_id)
+        return False
 
     logger.info(
         "PURCHASE_RECOVERED: order_id=%s, user_id=%s, product_id=%s, credits=%d, new_balance=%d",

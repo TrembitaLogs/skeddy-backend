@@ -5,7 +5,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.credit_balance import CreditBalance
@@ -202,6 +202,12 @@ async def get_max_ride_credits(db: AsyncSession, redis: Redis) -> int:
     """
     tiers = await get_ride_credit_tiers(db, redis)
     return max(t.credits for t in tiers.root)
+
+
+def is_duplicate_purchase_credit(exc: IntegrityError) -> bool:
+    """True when `exc` comes from the one-PURCHASE-credit-per-order index."""
+    cause = getattr(exc.orig, "__cause__", None)
+    return getattr(cause, "constraint_name", None) == "uq_credit_transactions_purchase_reference"
 
 
 async def add_credits(

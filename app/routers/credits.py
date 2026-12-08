@@ -29,7 +29,12 @@ from app.schemas.credits import (
 )
 from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.services.config_service import get_credit_products
-from app.services.credit_service import add_credits, cache_balance, get_balance
+from app.services.credit_service import (
+    add_credits,
+    cache_balance,
+    get_balance,
+    is_duplicate_purchase_credit,
+)
 from app.services.google_play_service import (
     GooglePlayService,
     GooglePlayVerificationError,
@@ -155,14 +160,35 @@ async def _finalize_purchase(
         )
 
     # add_credits commits the transaction (atomic with the status change above)
-    new_balance = await add_credits(
-        user_id=user_id,
-        amount=order_credits,
-        tx_type=TransactionType.PURCHASE,
-        reference_id=order_id,
-        db=db,
-        redis=redis,
-    )
+    try:
+        new_balance = await add_credits(
+            user_id=user_id,
+            amount=order_credits,
+            tx_type=TransactionType.PURCHASE,
+            reference_id=order_id,
+            db=db,
+            redis=redis,
+        )
+    except IntegrityError as exc:
+        if not is_duplicate_purchase_credit(exc):
+            raise
+        # This order was already credited: close it without a second credit
+        await db.rollback()
+        await db.execute(
+            update(PurchaseOrder)
+            .where(
+                PurchaseOrder.id == order_id,
+                PurchaseOrder.status == PurchaseStatus.CONSUMED.value,
+            )
+            .values(status=PurchaseStatus.VERIFIED.value, verified_at=func.now())
+        )
+        await db.commit()
+        logger.warning("Purchase already credited: order_id=%s", order_id)
+        response.status_code = 200
+        return PurchaseResponse(
+            credits_added=order_credits,
+            new_balance=await get_balance(user_id, db, redis),
+        )
 
     logger.info(
         "Purchase verified: user_id=%s, product_id=%s, credits=%d, new_balance=%d",
@@ -173,6 +199,51 @@ async def _finalize_purchase(
     )
 
     return PurchaseResponse(credits_added=order_credits, new_balance=new_balance)
+
+
+async def _set_order_status(
+    order_id: UUID, status: str, db: AsyncSession, **values: str | None
+) -> bool:
+    """Move a PENDING/FAILED order to `status` and commit.
+
+    The status precondition keeps a request that loaded the order earlier from
+    overwriting a concurrent request's CONSUMED/VERIFIED state. Returns False
+    when the order was already advanced.
+    """
+    result = cast(
+        CursorResult[tuple[()]],
+        await db.execute(
+            update(PurchaseOrder)
+            .where(
+                PurchaseOrder.id == order_id,
+                PurchaseOrder.status.in_(
+                    [PurchaseStatus.PENDING.value, PurchaseStatus.FAILED.value]
+                ),
+            )
+            .values(status=status, **values)
+        ),
+    )
+    await db.commit()
+    return result.rowcount == 1
+
+
+async def _resume_advanced_order(
+    order: PurchaseOrder,
+    user_id: UUID,
+    db: AsyncSession,
+    redis: Redis,
+    response: Response,
+) -> PurchaseResponse:
+    """Continue from the state a concurrent request left the order in."""
+    result = await db.execute(select(PurchaseOrder.status).where(PurchaseOrder.id == order.id))
+    status = result.scalar_one()
+    if status == PurchaseStatus.VERIFIED.value:
+        current_balance = await get_balance(user_id, db, redis)
+        response.status_code = 200
+        return PurchaseResponse(credits_added=order.credits_amount, new_balance=current_balance)
+    if status == PurchaseStatus.CONSUMED.value:
+        return await _finalize_purchase(order, user_id, db, redis, response)
+    raise HTTPException(status_code=409, detail="ORDER_STATE_CONFLICT")
 
 
 async def _resolve_or_create_order(
@@ -196,6 +267,8 @@ async def _resolve_or_create_order(
     order = result.scalar_one_or_none()
 
     if order is not None:
+        if str(order.user_id) != str(user_id):  # ids may arrive as str or UUID
+            raise HTTPException(status_code=409, detail="PURCHASE_TOKEN_CONFLICT")
         if order.status == PurchaseStatus.VERIFIED.value:
             current_balance = await get_balance(user_id, db, redis)
             response.status_code = 200
@@ -232,6 +305,8 @@ async def _resolve_or_create_order(
         order = result.scalar_one_or_none()
         if order is None:
             raise
+        if str(order.user_id) != str(user_id):  # ids may arrive as str or UUID
+            raise HTTPException(status_code=409, detail="PURCHASE_TOKEN_CONFLICT")
         if order.status == PurchaseStatus.VERIFIED.value:
             current_balance = await get_balance(user_id, db, redis)
             response.status_code = 200
@@ -256,8 +331,7 @@ async def _verify_with_google_play(
     try:
         return await gp_service.verify_purchase(product_id, purchase_token)
     except GooglePlayVerificationError:
-        order.status = PurchaseStatus.FAILED.value
-        await db.commit()
+        await _set_order_status(order.id, PurchaseStatus.FAILED.value, db)
         raise HTTPException(status_code=400, detail="INVALID_PURCHASE_TOKEN")
     except (OSError, TimeoutError, ValueError, HttpError) as exc:
         logger.error(
@@ -267,8 +341,7 @@ async def _verify_with_google_play(
             exc,
             exc_info=True,
         )
-        order.status = PurchaseStatus.FAILED.value
-        await db.commit()
+        await _set_order_status(order.id, PurchaseStatus.FAILED.value, db)
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
 
 
@@ -276,9 +349,13 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
     """Handle Google consume flow: already_consumed recovery, consume API, persist CONSUMED, finalize."""
     # Already consumed by Google (crash recovery path)
     if req.gp_result.already_consumed:
-        req.order.status = PurchaseStatus.CONSUMED.value
         try:
-            await db.commit()
+            moved = await _set_order_status(
+                req.order.id,
+                PurchaseStatus.CONSUMED.value,
+                db,
+                google_order_id=req.gp_result.order_id,
+            )
         except IntegrityError:
             await db.rollback()
             logger.info(
@@ -286,6 +363,10 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
             )
             return await _handle_order_id_conflict(
                 req.gp_result.order_id, req.user_id, db, req.redis, req.response
+            )
+        if not moved:
+            return await _resume_advanced_order(
+                req.order, req.user_id, db, req.redis, req.response
             )
         return await _finalize_purchase(req.order, req.user_id, db, req.redis, req.response)
 
@@ -300,24 +381,38 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
             exc,
             exc_info=True,
         )
-        req.order.status = PurchaseStatus.FAILED.value
-        await db.commit()
+        await _set_order_status(
+            req.order.id,
+            PurchaseStatus.FAILED.value,
+            db,
+            google_order_id=req.gp_result.order_id,
+        )
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
     if not consumed:
-        req.order.status = PurchaseStatus.FAILED.value
-        await db.commit()
+        await _set_order_status(
+            req.order.id,
+            PurchaseStatus.FAILED.value,
+            db,
+            google_order_id=req.gp_result.order_id,
+        )
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
 
     # Persist CONSUMED status
-    req.order.status = PurchaseStatus.CONSUMED.value
     try:
-        await db.commit()
+        moved = await _set_order_status(
+            req.order.id,
+            PurchaseStatus.CONSUMED.value,
+            db,
+            google_order_id=req.gp_result.order_id,
+        )
     except IntegrityError:
         await db.rollback()
         logger.info("google_order_id race (consume): order_id=%s", req.gp_result.order_id)
         return await _handle_order_id_conflict(
             req.gp_result.order_id, req.user_id, db, req.redis, req.response
         )
+    if not moved:
+        return await _resume_advanced_order(req.order, req.user_id, db, req.redis, req.response)
 
     return await _finalize_purchase(req.order, req.user_id, db, req.redis, req.response)
 
@@ -330,7 +425,7 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
         {
             400: ["UNKNOWN_PRODUCT", "INVALID_PRODUCT_CONFIG", "INVALID_PURCHASE_TOKEN"],
             401: BEARER_TOKEN_ERRORS,
-            409: ["ORDER_STATE_CONFLICT"],
+            409: ["ORDER_STATE_CONFLICT", "PURCHASE_TOKEN_CONFLICT"],
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
@@ -404,7 +499,6 @@ async def purchase_credits(
                 credits_added=dup_order.credits_amount,
                 new_balance=current_balance,
             )
-    order.google_order_id = gp_result.order_id
 
     # 5-8. Consume, persist, and finalize
     return await _consume_and_persist(

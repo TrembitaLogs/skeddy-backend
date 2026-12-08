@@ -630,3 +630,68 @@ class TestRunPurchaseRecovery:
 
         assert sleep_values[0] == 40  # INITIAL_DELAY_SECONDS
         assert sleep_values[1] == 300  # RECOVERY_INTERVAL_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_recover_order_already_credited_marks_verified_without_second_credit(
+    db_session, fake_redis
+):
+    """A CONSUMED order that already has its PURCHASE transaction is marked VERIFIED
+    and is not credited again."""
+    user = await _create_user(db_session)
+    await _create_balance(db_session, user.id, balance=35)
+    order = await _create_order(db_session, user.id)
+    db_session.add(
+        CreditTransaction(
+            user_id=user.id,
+            type=TransactionType.PURCHASE,
+            amount=order.credits_amount,
+            balance_after=35,
+            reference_id=order.id,
+        )
+    )
+    await db_session.commit()
+    order_id = order.id
+
+    applied = await recover_order(order_id, db_session, fake_redis)
+
+    assert applied is False
+    txs = await db_session.execute(
+        select(CreditTransaction).where(
+            CreditTransaction.reference_id == order_id,
+            CreditTransaction.type == TransactionType.PURCHASE,
+        )
+    )
+    assert len(txs.scalars().all()) == 1
+    status = await db_session.execute(
+        select(PurchaseOrder.status).where(PurchaseOrder.id == order_id)
+    )
+    assert status.scalar_one() == PurchaseStatus.VERIFIED.value
+
+
+@pytest.mark.asyncio
+async def test_recover_order_other_integrity_error_is_raised(db_session, fake_redis):
+    """Only the one-credit-per-order index means "already credited"; other integrity
+    errors propagate and leave the order CONSUMED for the next cycle."""
+    from sqlalchemy.exc import IntegrityError
+
+    user = await _create_user(db_session)
+    await _create_balance(db_session, user.id)
+    order = await _create_order(db_session, user.id)
+    await db_session.commit()
+    order_id = order.id
+
+    with (
+        patch(
+            "app.tasks.purchase_recovery.add_credits",
+            AsyncMock(side_effect=IntegrityError("other", {}, Exception("fk"))),
+        ),
+        pytest.raises(IntegrityError),
+    ):
+        await recover_order(order_id, db_session, fake_redis)
+
+    await db_session.rollback()
+    status = await db_session.execute(
+        select(PurchaseOrder.status).where(PurchaseOrder.id == order_id)
+    )
+    assert status.scalar_one() == PurchaseStatus.CONSUMED.value
