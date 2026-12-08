@@ -10,13 +10,14 @@ from app.models.ride import VerificationStatus
 class RideData(BaseModel):
     """Ride data payload sent by search device (stored as JSONB)."""
 
+    # Length caps keep each stored ride row small; real values are far shorter.
     price: float
-    pickup_time: str
-    pickup_location: str
-    dropoff_location: str
-    duration: str | None = None
-    distance: str | None = None
-    rider_name: str | None = None
+    pickup_time: str = Field(max_length=100)
+    pickup_location: str = Field(max_length=500)
+    dropoff_location: str = Field(max_length=500)
+    duration: str | None = Field(default=None, max_length=50)
+    distance: str | None = Field(default=None, max_length=50)
+    rider_name: str | None = Field(default=None, max_length=200)
 
 
 class CreateRideRequest(BaseModel):

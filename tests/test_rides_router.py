@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 
@@ -236,6 +237,34 @@ async def test_create_ride_invalid_idempotency_key_returns_422(app_client):
         RIDES_URL,
         json=_ride_body(idempotency_key="not-a-uuid"),
         headers=_device_headers(pairing["device_token"], "ride4b-dev"),
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "pickup_time",
+        "pickup_location",
+        "dropoff_location",
+        "duration",
+        "distance",
+        "rider_name",
+    ],
+)
+async def test_create_ride_oversized_ride_data_field_returns_422(app_client, field):
+    """POST /rides with an oversized ride_data string -> 422 (nothing is stored)."""
+    email = f"ride-big-{field}@example.com"
+    device_id = f"ride-big-{field}"
+    await _register(app_client, email=email)
+    pairing = await _pair_device(app_client, email, device_id=device_id)
+    body = _ride_body()
+    body["ride_data"][field] = "x" * 10_000
+
+    resp = await app_client.post(
+        RIDES_URL,
+        json=body,
+        headers=_device_headers(pairing["device_token"], device_id),
     )
     assert resp.status_code == 422
 
