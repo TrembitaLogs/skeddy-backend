@@ -1573,6 +1573,39 @@ async def test_purchase_token_of_other_user_returns_409(
     mock_svc.consume_purchase.assert_not_called()
 
 
+@pytest.mark.parametrize("status", [PurchaseStatus.PENDING.value, PurchaseStatus.FAILED.value])
+async def test_purchase_token_for_other_product_returns_409_and_keeps_amount(
+    authenticated_client, db_session, fake_redis, status
+):
+    """A same-token request naming a pricier SKU must not rewrite the order's
+    product/credits_amount, which a later finalize or recovery would credit."""
+    auth = authenticated_client
+    db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
+    order = PurchaseOrder(
+        user_id=auth.user_id,
+        product_id="credits_10",
+        purchase_token="same-token-other-sku",
+        credits_amount=10,
+        status=status,
+    )
+    db_session.add(order)
+    await db_session.flush()
+    mock_svc = _mock_gp_service()
+
+    with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
+        resp = await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_100", "purchase_token": "same-token-other-sku"},
+            headers=auth.headers,
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "PURCHASE_TOKEN_CONFLICT"
+    mock_svc.verify_purchase.assert_not_called()
+    await db_session.refresh(order)
+    assert (order.product_id, order.credits_amount) == ("credits_10", 10)
+
+
 # ---------------------------------------------------------------------------
 # Database backstop: one PURCHASE credit per order.
 # ---------------------------------------------------------------------------

@@ -278,8 +278,6 @@ async def _resolve_or_create_order(
             )
         if order.status == PurchaseStatus.CONSUMED.value:
             return await _finalize_purchase(order, user_id, db, redis, response)
-        order.credits_amount = credits_amount
-        order.product_id = product_id
         return order
 
     order = PurchaseOrder(
@@ -471,6 +469,10 @@ async def purchase_credits(
     if isinstance(order_or_response, PurchaseResponse):
         return order_or_response
     order = order_or_response
+    # A token stays bound to the product its order was created with: never verify or
+    # credit it as another SKU (the stored credits_amount is what gets credited).
+    if order.product_id != body.product_id:
+        raise HTTPException(status_code=409, detail="PURCHASE_TOKEN_CONFLICT")
 
     # 3. Verify with Google Play Developer API
     gp_result = await _verify_with_google_play(
