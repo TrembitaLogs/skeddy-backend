@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from redis.exceptions import RedisError
 from sqlalchemy import select
 
+from app.config import RETENTION_WEEKS
 from app.models.accept_failure import AcceptFailure as AcceptFailureModel
 from app.models.paired_device import PairedDevice
 from app.models.ride import Ride
@@ -37,7 +38,6 @@ from app.services.ping_service import (
     update_device_state,
     validate_timezone,
 )
-from app.tasks.data_cleanup import RETENTION_WEEKS
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1410,3 +1410,15 @@ async def test_process_ride_statuses_empty_list(db_session):
     user = await _create_user_for_failures(db_session)
     updated = await process_ride_status_reports(db_session, user.id, [])
     assert updated == 0
+
+
+@pytest.mark.asyncio
+async def test_save_accept_failures_unencodable_string_returns_zero(db_session):
+    """A string Postgres cannot store (NUL byte) is a best-effort failure, not a 500."""
+    user = await _create_user_for_failures(db_session)
+
+    saved = await save_accept_failures(db_session, user.id, [_make_failure_item(reason="a\x00b")])
+
+    assert saved == 0
+    # Session stays usable after the savepoint rollback.
+    assert (await db_session.execute(select(User.id).where(User.id == user.id))).scalar_one()

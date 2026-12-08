@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -14,8 +15,18 @@ def _truncate(value: object) -> object:
     return value[:_ACCEPT_FAILURE_STR_MAX] if isinstance(value, str) else value
 
 
+logger = logging.getLogger(__name__)
+
+
 def _keep_most_recent(value: object) -> object:
-    return value[-MAX_ACCEPT_FAILURES_PER_PING:] if isinstance(value, list) else value
+    if isinstance(value, list) and len(value) > MAX_ACCEPT_FAILURES_PER_PING:
+        logger.warning(
+            "Trimming accept_failures from %d to %d items",
+            len(value),
+            MAX_ACCEPT_FAILURES_PER_PING,
+        )
+        return value[-MAX_ACCEPT_FAILURES_PER_PING:]
+    return value
 
 
 class AcceptFailureItem(BaseModel):
