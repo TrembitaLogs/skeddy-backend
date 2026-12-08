@@ -344,11 +344,11 @@ async def test_refund_error_rollback_keeps_pending(db_session, fake_redis):
     ride_id = ride.id
     user_id = user.id
 
-    # Patch refund_credits_in_txn to simulate a lock failure
-    # (OperationalError with "could not obtain lock" message).
-    from sqlalchemy.exc import OperationalError
+    # Patch refund_credits_in_txn to simulate a lock failure. asyncpg reports
+    # NOWAIT lock failures as a generic DBAPIError (not OperationalError).
+    from sqlalchemy.exc import DBAPIError
 
-    lock_error = OperationalError("could not obtain lock on row", params=None, orig=Exception())
+    lock_error = DBAPIError("could not obtain lock on row", params=None, orig=Exception())
     with patch(
         "app.services.ping_service.verification.refund_credits_in_txn",
         side_effect=lock_error,

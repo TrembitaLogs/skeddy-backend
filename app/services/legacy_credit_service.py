@@ -15,7 +15,7 @@ from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.legacy_credit import LegacyCredit
 from app.models.user import User
 from app.schemas.errors import raise_api_error
-from app.services.credit_service import integrity_constraint_name
+from app.services.credit_service import integrity_constraint_name, is_lock_not_available
 
 logger = logging.getLogger(__name__)
 
@@ -134,8 +134,8 @@ async def try_restore_legacy_credits(
             )
             .with_for_update()
         )
-    except DBAPIError as e:  # asyncpg LockNotAvailableError is not an OperationalError
-        if "lock timeout" in str(e):
+    except DBAPIError as e:
+        if is_lock_not_available(e):
             raise_api_error(503, "SERVICE_UNAVAILABLE")
         raise
     legacy = result.scalar_one_or_none()
