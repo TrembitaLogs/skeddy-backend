@@ -5,7 +5,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.credit_balance import CreditBalance
@@ -120,8 +120,8 @@ async def charge_credits(
     )
     try:
         result = await db.execute(stmt)
-    except OperationalError as e:
-        if "could not obtain lock" in str(e):
+    except DBAPIError as e:
+        if is_lock_not_available(e):
             raise_api_error(503, "SERVICE_UNAVAILABLE")
         raise
 
@@ -204,10 +204,27 @@ async def get_max_ride_credits(db: AsyncSession, redis: Redis) -> int:
     return max(t.credits for t in tiers.root)
 
 
+ADD_CREDITS_STATEMENT_TIMEOUT = "5s"
+
+
+def is_lock_not_available(exc: BaseException) -> bool:
+    """True for a NOWAIT lock conflict or a lock/statement timeout.
+
+    asyncpg reports these as a generic DBAPIError, not OperationalError.
+    """
+    return isinstance(exc, DBAPIError) and any(
+        msg in str(exc) for msg in ("could not obtain lock", "canceling statement due to")
+    )
+
+
+def integrity_constraint_name(exc: IntegrityError) -> str | None:
+    """Name of the database constraint that raised `exc` (asyncpg), if known."""
+    return getattr(getattr(exc.orig, "__cause__", None), "constraint_name", None)
+
+
 def is_duplicate_purchase_credit(exc: IntegrityError) -> bool:
     """True when `exc` comes from the one-PURCHASE-credit-per-order index."""
-    cause = getattr(exc.orig, "__cause__", None)
-    return getattr(cause, "constraint_name", None) == "uq_credit_transactions_purchase_reference"
+    return integrity_constraint_name(exc) == "uq_credit_transactions_purchase_reference"
 
 
 async def add_credits(
@@ -234,14 +251,14 @@ async def add_credits(
     Returns new_balance.
     Raises HTTPException(503) on statement timeout.
     """
-    await db.execute(text("SET LOCAL statement_timeout = '5s'"))
+    await db.execute(text(f"SET LOCAL statement_timeout = '{ADD_CREDITS_STATEMENT_TIMEOUT}'"))
 
     stmt = select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update()
 
     try:
         result = await db.execute(stmt)
-    except OperationalError as e:
-        if "canceling statement due to statement timeout" in str(e):
+    except DBAPIError as e:
+        if is_lock_not_available(e):
             raise_api_error(503, "SERVICE_UNAVAILABLE")
         raise
 
@@ -346,7 +363,7 @@ async def refund_credits_in_txn(
 
     Raises:
         ValueError: If amount <= 0 or CreditBalance not found.
-        OperationalError: If row lock cannot be obtained (NOWAIT).
+        DBAPIError: If row lock cannot be obtained (NOWAIT); see is_lock_not_available().
     """
     if amount <= 0:
         raise ValueError(f"Refund amount must be positive, got {amount}")

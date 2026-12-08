@@ -222,3 +222,84 @@ class TestConcurrentLocking:
                 await charge_credits(user.id, 10, ref_id, db_session, mock_redis)
             assert exc_info.value.status_code == 503
             assert exc_info.value.detail == "SERVICE_UNAVAILABLE"
+
+
+# ---------------------------------------------------------------------------
+# Real lock conflicts on PostgreSQL (separate connections). asyncpg reports lock
+# failures as a generic DBAPIError, not OperationalError, so these use real locks.
+# ---------------------------------------------------------------------------
+
+
+async def _with_balance_row_locked(run):
+    """Commit a user with a balance, hold its CreditBalance row lock in another
+    transaction, and call run(user_id, session) in a second session."""
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.models.user import User
+    from tests.conftest import _test_engine
+
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+    user_id = uuid.uuid4()
+    async with maker() as s:
+        s.add(User(id=user_id, email=f"lock-{user_id.hex[:8]}@example.com", password_hash="x"))
+        await s.flush()
+        s.add(CreditBalance(user_id=user_id, balance=10))
+        await s.commit()
+    holder = maker()
+    try:
+        await holder.execute(
+            select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update()
+        )
+        async with maker() as s:
+            return await run(user_id, s)
+    finally:
+        await holder.rollback()
+        await holder.close()
+        async with maker() as s:
+            await s.execute(delete(CreditTransaction).where(CreditTransaction.user_id == user_id))
+            await s.execute(delete(CreditBalance).where(CreditBalance.user_id == user_id))
+            await s.execute(delete(User).where(User.id == user_id))
+            await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_charge_credits_real_lock_conflict_returns_503(mock_redis):
+    async def run(user_id, s):
+        with pytest.raises(HTTPException) as exc_info:
+            await charge_credits(user_id, 1, uuid.uuid4(), s, mock_redis)
+        return exc_info.value
+
+    exc = await _with_balance_row_locked(run)
+    assert exc.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_add_credits_real_lock_wait_timeout_returns_503(mock_redis):
+    from app.models.credit_transaction import TransactionType
+    from app.services.credit_service import add_credits
+
+    async def run(user_id, s):
+        with (
+            patch("app.services.credit_service.ADD_CREDITS_STATEMENT_TIMEOUT", "200ms"),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await add_credits(user_id, 5, TransactionType.ADMIN_ADJUSTMENT, None, s, mock_redis)
+        return exc_info.value
+
+    exc = await _with_balance_row_locked(run)
+    assert exc.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_refund_credits_in_txn_real_lock_conflict_is_a_lock_error():
+    """The ping verification handler relies on this error shape to retry later."""
+    from app.services.credit_service import is_lock_not_available, refund_credits_in_txn
+
+    async def run(user_id, s):
+        with pytest.raises(Exception) as exc_info:
+            await refund_credits_in_txn(user_id, 1, uuid.uuid4(), s)
+        return exc_info.value
+
+    exc = await _with_balance_row_locked(run)
+    assert is_lock_not_available(exc)

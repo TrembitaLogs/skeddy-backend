@@ -7,13 +7,13 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy import update as sa_update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.ride import Ride, VerificationStatus
 from app.schemas.ping import RideStatusReport
-from app.services.credit_service import refund_credits_in_txn
+from app.services.credit_service import is_lock_not_available, refund_credits_in_txn
 
 logger = logging.getLogger(__name__)
 
@@ -194,8 +194,8 @@ async def process_expired_verifications(
             else:
                 logger.info("RIDE_AUTO_CANCELLED: ride_id=%s", ride_id)
 
-        except OperationalError as exc:
-            if "could not obtain lock" in str(exc):
+        except DBAPIError as exc:
+            if is_lock_not_available(exc):
                 # CreditBalance row is locked by another process.
                 # Savepoint was rolled back -- ride stays PENDING.
                 # Will be retried on next ping or by background task.
