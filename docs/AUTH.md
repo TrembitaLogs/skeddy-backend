@@ -338,6 +338,10 @@ strings. Only their SHA-256 hash is stored in the database.
 
 Redis key: `login_attempts:{email}` → string counter.
 
+The counter is shared by `POST /login` and `POST /search-login`: both check the
+lockout first, count wrong passwords, and clear the counter on success, so
+neither endpoint can be used to bypass the other's lockout.
+
 Counter TTL baseline (`_LOCKOUT_COUNTER_TTL`): 3600 s (1 hour of no activity).
 On each failure the counter is incremented and the TTL is reset to the longest
 matching threshold (or baseline). The higher-threshold TTL overrides the lower
