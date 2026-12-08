@@ -651,6 +651,9 @@ async def reset_password(
     # Delete used reset code from Redis
     await delete_reset_code(redis, body.email)
 
+    # The user proved ownership of the email: lift any failed-login lockout.
+    await clear_login_attempts(redis, body.email)
+
     logger.info("Password reset completed for user %s", user.id)
     return OkResponse()
 

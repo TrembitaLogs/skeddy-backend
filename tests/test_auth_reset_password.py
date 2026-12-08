@@ -281,3 +281,23 @@ async def test_reset_password_invalid_code_format_returns_422(app_client):
     )
 
     assert response.status_code == 422
+
+
+# --- A successful reset lifts the failed-login lockout ---
+
+
+async def test_reset_password_clears_login_lockout(app_client, fake_redis):
+    """After a successful reset the user can log in at once with the new password."""
+    email = "reset-unlock@example.com"
+    await _register_user(app_client, email)
+    fake_redis._store[f"login_attempts:{email}"] = "5"
+    await _store_reset_code_in_redis(fake_redis, email)
+
+    response = await app_client.post(
+        RESET_PASSWORD_URL,
+        json={"email": email, "code": _RESET_CODE, "new_password": _NEW_PASSWORD},
+    )
+    assert response.status_code == 200
+
+    login = await app_client.post(LOGIN_URL, json={"email": email, "password": _NEW_PASSWORD})
+    assert login.status_code == 200

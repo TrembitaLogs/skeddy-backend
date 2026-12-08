@@ -203,7 +203,8 @@ Rate limit: 10/min
 4. COMMIT
 5. delete_user_refresh_tokens(db, user.id) — force re-login on all devices
 6. delete_reset_code(redis, email)
-7. → 200 { "ok": true }
+7. clear_login_attempts(redis, email) — lift failed-login lockout
+8. → 200 { "ok": true }
 ```
 
 **Code storage**: `reset_code:{email}` → JSON `{"code_hash": "<sha256>", "attempts": 0}`.
@@ -341,7 +342,8 @@ Redis key: `login_attempts:{email}` → string counter.
 Counter TTL baseline (`_LOCKOUT_COUNTER_TTL`): 3600 s (1 hour of no activity).
 On each failure the counter is incremented and the TTL is reset to the longest
 matching threshold (or baseline). The higher-threshold TTL overrides the lower
-once crossed. Successful login deletes the key immediately.
+once crossed. Successful login or a successful password reset deletes the key
+immediately.
 
 When Redis is unavailable, `check_account_lockout` logs a warning and allows
 the login attempt to proceed (fail-open for availability). Failed-login
