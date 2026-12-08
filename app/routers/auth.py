@@ -662,7 +662,7 @@ async def reset_password(
         {
             401: ["INVALID_CREDENTIALS"],
             422: ["VALIDATION_ERROR"],
-            429: ["RATE_LIMIT_EXCEEDED"],
+            429: ["RATE_LIMIT_EXCEEDED", "ACCOUNT_LOCKED"],
             500: ["INTERNAL_ERROR"],
         }
     ),
@@ -673,6 +673,7 @@ async def search_login_endpoint(
     response: Response,
     body: SearchLoginRequest,
     db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
 ):
     """Authenticate Search App via email/password and register the device.
 
@@ -680,6 +681,9 @@ async def search_login_endpoint(
     On success, returns a long-lived device_token for subsequent device auth.
     Logging in on a new device replaces the old one (old device gets 401 on next ping).
     """
+    # Shares the /login failed-attempt counter, so neither endpoint bypasses the lockout.
+    await check_account_lockout(redis, body.email)
+
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
     try:
@@ -691,12 +695,15 @@ async def search_login_endpoint(
             db=db,
             device_model=body.device_model,
         )
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.detail == "INVALID_CREDENTIALS":
+            await record_failed_login(redis, body.email)
         logger.warning(
             "Search login failed",
             extra={"email": body.email, "ip": client_ip, "user_agent": user_agent},
         )
         raise
+    await clear_login_attempts(redis, body.email)
     logger.info(
         "Search login successful",
         extra={"user_id": str(user_id), "ip": client_ip, "user_agent": user_agent},
