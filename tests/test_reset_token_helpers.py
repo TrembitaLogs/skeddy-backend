@@ -146,3 +146,72 @@ async def test_delete_reset_code_removes_key(fake_redis):
     await delete_reset_code(fake_redis, email)
 
     assert await fake_redis.get(f"reset_code:{email}") is None
+
+
+# ===========================================================================
+# Concurrency: attempt cap must hold under parallel guesses (real Redis)
+# ===========================================================================
+
+
+@pytest.fixture
+async def real_redis():
+    from redis.asyncio import Redis
+
+    client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    try:
+        await client.ping()
+    except Exception:
+        await client.aclose()
+        pytest.skip("real Redis not available")
+    yield client
+    await client.aclose()
+
+
+async def test_parallel_wrong_guesses_cannot_exceed_attempt_cap(real_redis):
+    """A burst of parallel guesses gets at most RESET_CODE_MAX_ATTEMPTS comparisons."""
+    import asyncio
+    import secrets
+    import uuid
+    from unittest.mock import patch
+
+    email = f"race-{uuid.uuid4().hex}@example.test"
+    correct = "847291"
+    await store_reset_code(real_redis, email, correct)
+    # Pre-open pooled connections so the requests really interleave.
+    await asyncio.gather(*(real_redis.ping() for _ in range(50)))
+
+    async def attempt(code: str) -> str:
+        try:
+            await verify_reset_code(real_redis, email, code)
+            return "accepted"
+        except HTTPException as exc:
+            return str(exc.status_code)
+
+    comparisons = 0
+    real_compare = secrets.compare_digest
+
+    def counting_compare(a: str, b: str) -> bool:
+        nonlocal comparisons
+        comparisons += 1
+        return real_compare(a, b)
+
+    guesses = [f"{900000 + i}" for i in range(49)] + [correct]
+    try:
+        with patch("app.services.auth_service.secrets.compare_digest", counting_compare):
+            await asyncio.gather(*(attempt(g) for g in guesses))
+    finally:
+        await delete_reset_code(real_redis, email)
+
+    assert comparisons <= settings.RESET_CODE_MAX_ATTEMPTS
+
+
+async def test_new_reset_code_resets_attempt_counter(fake_redis):
+    """Issuing a new code clears the counter left by an exhausted previous code."""
+    email = "fresh@example.com"
+    await store_reset_code(fake_redis, email, "111111")
+    for _ in range(settings.RESET_CODE_MAX_ATTEMPTS):
+        await fake_redis.incr(f"reset_code:{email}:attempts")
+
+    await store_reset_code(fake_redis, email, "222222")
+
+    assert await verify_reset_code(fake_redis, email, "222222") is True
