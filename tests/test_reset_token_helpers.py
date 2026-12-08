@@ -215,3 +215,38 @@ async def test_new_reset_code_resets_attempt_counter(fake_redis):
     await store_reset_code(fake_redis, email, "222222")
 
     assert await verify_reset_code(fake_redis, email, "222222") is True
+
+
+async def test_failed_guess_does_not_resurrect_invalidated_code(real_redis):
+    """A slow wrong guess must not write back a code that was invalidated meanwhile.
+
+    Simulates a parallel request hitting the cap (deleting the code) while this
+    guess is between reading the code and recording its failure.
+    """
+    import secrets
+    import uuid
+    from unittest.mock import patch
+
+    from redis import Redis as SyncRedis
+
+    email = f"resurrect-{uuid.uuid4().hex}@example.test"
+    key = f"reset_code:{email}"
+    await store_reset_code(real_redis, email, "847291")
+    real_compare = secrets.compare_digest
+    sync_redis = SyncRedis.from_url(settings.REDIS_URL)
+
+    def compare_while_cap_hit(a: str, b: str) -> bool:
+        # The parallel request runs its cap invalidation while this guess compares.
+        sync_redis.delete(key)
+        return real_compare(a, b)
+
+    try:
+        with (
+            patch("app.services.auth_service.secrets.compare_digest", compare_while_cap_hit),
+            pytest.raises(HTTPException),
+        ):
+            await verify_reset_code(real_redis, email, "000000")
+        assert await real_redis.get(key) is None
+    finally:
+        sync_redis.close()
+        await delete_reset_code(real_redis, email)

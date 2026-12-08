@@ -275,7 +275,9 @@ async def _verify_code(
     if attempt == 1:
         await redis.expire(attempts_key, ttl if ttl > 0 else 1)
     if attempt > max_attempts:
-        await redis.delete(key, attempts_key)
+        # Keep the counter (it expires with the code) so the code stays
+        # locked even if a parallel request writes it back.
+        await redis.delete(key)
         raise HTTPException(status_code=401, detail=error_detail)
 
     code_hash = hashlib.sha256(code.encode()).hexdigest()
@@ -283,10 +285,8 @@ async def _verify_code(
     if not secrets.compare_digest(code_hash, data["code_hash"]):
         data["attempts"] = attempt
         data["last_failed_at"] = time.time()
-        if ttl > 0:
-            await redis.setex(key, ttl, json.dumps(data))
-        else:
-            await redis.delete(key)
+        # XX: never recreate a code that was invalidated or expired meanwhile.
+        await redis.set(key, json.dumps(data), xx=True, keepttl=True)
         raise HTTPException(status_code=401, detail=error_detail)
 
     return True
