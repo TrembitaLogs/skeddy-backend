@@ -1574,11 +1574,11 @@ async def test_purchase_token_of_other_user_returns_409(
 
 
 @pytest.mark.parametrize("status", [PurchaseStatus.PENDING.value, PurchaseStatus.FAILED.value])
-async def test_purchase_token_for_other_product_returns_409_and_keeps_amount(
+async def test_purchase_rejected_other_sku_does_not_rebind_order(
     authenticated_client, db_session, fake_redis, status
 ):
-    """A same-token request naming a pricier SKU must not rewrite the order's
-    product/credits_amount, which a later finalize or recovery would credit."""
+    """A same-token request for a pricier SKU that Google rejects must not change the
+    order's product/credits_amount, which a later finalize or recovery would credit."""
     auth = authenticated_client
     db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
     order = PurchaseOrder(
@@ -1590,7 +1590,12 @@ async def test_purchase_token_for_other_product_returns_409_and_keeps_amount(
     )
     db_session.add(order)
     await db_session.flush()
-    mock_svc = _mock_gp_service()
+    mock_svc = _mock_gp_service(
+        verify_error=GooglePlayVerificationError(
+            code="INVALID_PURCHASE_TOKEN",
+            message="Purchase token not found",
+        )
+    )
 
     with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
         resp = await auth.client.post(
@@ -1599,11 +1604,48 @@ async def test_purchase_token_for_other_product_returns_409_and_keeps_amount(
             headers=auth.headers,
         )
 
-    assert resp.status_code == 409
-    assert resp.json()["error"]["code"] == "PURCHASE_TOKEN_CONFLICT"
-    mock_svc.verify_purchase.assert_not_called()
+    assert resp.status_code == 400
     await db_session.refresh(order)
-    assert (order.product_id, order.credits_amount) == ("credits_10", 10)
+    assert (order.product_id, order.credits_amount, order.status) == (
+        "credits_10",
+        10,
+        PurchaseStatus.FAILED.value,
+    )
+
+
+async def test_purchase_verified_retry_rebinds_order_created_with_wrong_sku(
+    authenticated_client, db_session, fake_redis
+):
+    """An order first created with the wrong SKU (Google rejected it) is corrected by
+    the first retry whose SKU Google verifies, and credits that SKU's amount."""
+    auth = authenticated_client
+    db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
+    order = PurchaseOrder(
+        user_id=auth.user_id,
+        product_id="credits_100",
+        purchase_token="wrong-sku-first-token",
+        credits_amount=100,
+        status=PurchaseStatus.FAILED.value,
+    )
+    db_session.add(order)
+    await db_session.flush()
+    mock_svc = _mock_gp_service()
+
+    with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
+        resp = await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "wrong-sku-first-token"},
+            headers=auth.headers,
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["credits_added"] == 10
+    await db_session.refresh(order)
+    assert (order.product_id, order.credits_amount, order.status) == (
+        "credits_10",
+        10,
+        PurchaseStatus.VERIFIED.value,
+    )
 
 
 # ---------------------------------------------------------------------------
