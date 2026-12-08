@@ -24,7 +24,8 @@ class DeviceHealth(BaseModel):
 class PingStats(BaseModel):
     """Batch statistics reported by search device."""
 
-    batch_id: str
+    # Used as a Redis dedup key; the Search App sends a UUID (36 chars).
+    batch_id: str = Field(min_length=1, max_length=64)
     cycles_since_last_ping: int = Field(ge=0)
     rides_found: int = Field(ge=0)
     accept_failures: list[AcceptFailureItem] = []
