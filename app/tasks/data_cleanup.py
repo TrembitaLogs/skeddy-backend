@@ -8,6 +8,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import RETENTION_WEEKS
 from app.database import AsyncSessionLocal
 from app.models.accept_failure import AcceptFailure
 from app.models.credit_transaction import CreditTransaction
@@ -20,9 +21,6 @@ CLEANUP_INTERVAL_SECONDS = 86400
 
 # Offset from startup to avoid running simultaneously with token cleanup.
 INITIAL_DELAY_SECONDS = 3600
-
-# Data older than 8 weeks is deleted.
-RETENTION_WEEKS = 8
 
 # Delete in batches to avoid long-running locks.
 BATCH_SIZE = 1000

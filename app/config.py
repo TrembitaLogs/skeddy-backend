@@ -10,6 +10,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _LOCALHOST_HTTP_RE = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$")
 
 
+# Rides, transactions and accept failures older than this are deleted.
+RETENTION_WEEKS = 8
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
