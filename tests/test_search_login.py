@@ -317,3 +317,22 @@ async def test_search_login_success_clears_failed_attempts(app_client, fake_redi
 
     assert resp.status_code == 200
     assert f"login_attempts:{email}" not in fake_redis._store
+
+
+async def test_search_login_failures_lock_main_app_login(app_client):
+    """Wrong passwords on search-login lock /login too (shared lockout)."""
+    email = "search-shared@example.com"
+    await _register(app_client, email)
+
+    for _ in range(5):
+        resp = await app_client.post(
+            SEARCH_LOGIN_URL, json=_login_body(email=email, password="wrongPassword123")
+        )
+        assert resp.status_code == 401
+
+    resp = await app_client.post(
+        "/api/v1/auth/login", json={"email": email, "password": _TEST_PASSWORD}
+    )
+
+    assert resp.status_code == 429
+    assert resp.json()["error"]["code"] == "ACCOUNT_LOCKED"
