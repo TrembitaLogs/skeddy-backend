@@ -36,7 +36,8 @@ class CreateRideRequest(BaseModel):
     idempotency_key: str
     event_type: Literal["ACCEPTED"]
     ride_hash: str
-    timezone: str
+    # Unknown zones fall back to UTC, but the raw value is logged: cap it (IANA names are < 40).
+    timezone: str = Field(max_length=64)
     ride_data: RideData
 
     @field_validator("idempotency_key")
