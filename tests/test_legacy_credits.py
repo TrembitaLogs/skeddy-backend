@@ -262,11 +262,15 @@ async def test_empty_license_returns_422(app_client, db_session):
 # --- Concurrent restores: real parallel sessions on PostgreSQL ---
 
 
-async def _concurrent_restores(fake_redis, claims):
+async def _concurrent_restores(fake_redis, claims, hold_lock_on=None):
     """Seed users and legacy rows in committed state, then run one restore per
     (user_index, phone, license) claim concurrently, each in its own session.
 
-    Returns (results, legacy_import_amounts). All seeded rows are removed afterwards.
+    hold_lock_on: optional (phone, license) row kept locked by another open
+    transaction while the restores run. Exceptions are returned as results.
+
+    Returns (results, legacy_import_amounts, legacy_rows) where legacy_rows maps
+    (phone, license) to (balance, claimed). All seeded rows are removed afterwards.
     """
     import asyncio
     import uuid
@@ -301,8 +305,19 @@ async def _concurrent_restores(fake_redis, claims):
             await s.commit()
             return result
 
+    holder = maker()
     try:
-        results = await asyncio.gather(*(restore(*c) for c in claims))
+        if hold_lock_on:
+            await holder.execute(
+                select(LegacyCredit)
+                .where(
+                    LegacyCredit.phone_number == hold_lock_on[0],
+                    LegacyCredit.license_number == hold_lock_on[1],
+                )
+                .with_for_update()
+            )
+        results = await asyncio.gather(*(restore(*c) for c in claims), return_exceptions=True)
+        await holder.rollback()
         async with maker() as s:
             tx = await s.execute(
                 select(CreditTransaction.amount).where(
@@ -311,8 +326,18 @@ async def _concurrent_restores(fake_redis, claims):
                 )
             )
             amounts = sorted(tx.scalars().all())
-        return results, amounts
+            legacy = await s.execute(
+                select(LegacyCredit).where(
+                    LegacyCredit.phone_number.in_([phone for phone, _ in rows])
+                )
+            )
+            legacy_rows = {
+                (r.phone_number, r.license_number): (r.balance, r.claimed_at is not None)
+                for r in legacy.scalars()
+            }
+        return results, amounts, legacy_rows
     finally:
+        await holder.close()
         async with maker() as s:
             await s.execute(
                 delete(CreditTransaction).where(CreditTransaction.user_id.in_(user_ids))
@@ -329,14 +354,14 @@ async def _concurrent_restores(fake_redis, claims):
 
 
 async def test_concurrent_restore_by_two_users_credits_legacy_balance_once(fake_redis):
-    _, amounts = await _concurrent_restores(
+    _, amounts, _ = await _concurrent_restores(
         fake_redis, [(0, "+15550000001", "RACE-LIC-1"), (1, "+15550000001", "RACE-LIC-1")]
     )
     assert amounts == [50]
 
 
 async def test_concurrent_restore_by_same_user_credits_once(fake_redis):
-    _, amounts = await _concurrent_restores(
+    _, amounts, _ = await _concurrent_restores(
         fake_redis, [(0, "+15550000002", "RACE-LIC-2"), (0, "+15550000002", "RACE-LIC-2")]
     )
     assert amounts == [50]
@@ -346,13 +371,34 @@ async def test_concurrent_restore_of_two_records_by_one_user_restores_once(fake_
     """One account restores at most one legacy record, also under concurrency."""
     from app.services.legacy_credit_service import RestoreStatus
 
-    results, amounts = await _concurrent_restores(
+    results, amounts, legacy_rows = await _concurrent_restores(
         fake_redis, [(0, "+15550000003", "RACE-LIC-3"), (0, "+15550000004", "RACE-LIC-4")]
     )
     assert amounts == [50]
     assert sorted(r.status for r in results) == sorted(
         [RestoreStatus.SUCCESS, RestoreStatus.ALREADY_RESTORED]
     )
+    # The losing record keeps its balance and stays claimable
+    assert sorted(legacy_rows.values()) == [(0, True), (50, False)]
+
+
+async def test_restore_waiting_on_held_legacy_lock_returns_503(fake_redis):
+    """A restore blocked by a long-held legacy row lock fails fast with 503."""
+    from unittest.mock import patch
+
+    from fastapi import HTTPException
+
+    with patch("app.services.legacy_credit_service.LEGACY_LOCK_TIMEOUT", "200ms"):
+        results, amounts, legacy_rows = await _concurrent_restores(
+            fake_redis,
+            [(0, "+15550000006", "RACE-LIC-6")],
+            hold_lock_on=("+15550000006", "RACE-LIC-6"),
+        )
+
+    assert isinstance(results[0], HTTPException)
+    assert results[0].status_code == 503
+    assert amounts == []
+    assert legacy_rows == {("+15550000006", "RACE-LIC-6"): (50, False)}
 
 
 async def test_restore_other_integrity_error_is_raised(app_client, db_session, fake_redis):

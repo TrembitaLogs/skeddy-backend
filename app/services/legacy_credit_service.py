@@ -6,14 +6,15 @@ from uuid import UUID
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.legacy_credit import LegacyCredit
 from app.models.user import User
+from app.schemas.errors import raise_api_error
 from app.services.credit_service import integrity_constraint_name
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 CLAIM_ATTEMPTS_KEY = "legacy_claim_attempts:{user_id}"
 CLAIM_ATTEMPTS_LIMIT = 3
 CLAIM_ATTEMPTS_WINDOW = 3600  # 1 hour
+LEGACY_LOCK_TIMEOUT = "5s"  # max wait for a legacy row locked by another transaction
 
 
 class RestoreStatus(StrEnum):
@@ -99,6 +101,10 @@ async def try_restore_legacy_credits(
     3. Match found → link legacy_user_id, transfer credits if balance > 0
 
     Returns RestoreResult with status and restored amount.
+
+    Side effect: when a concurrent restore by the same account wins, this rolls
+    back the caller's whole transaction before returning ALREADY_RESTORED, so
+    callers must not have other pending work in `db`.
     """
     # 1. Already restored? Check by existing LEGACY_IMPORT transaction
     if await _already_restored(user_id, db):
@@ -117,15 +123,21 @@ async def try_restore_legacy_credits(
 
     # 3. Look up and lock the unclaimed legacy record. A concurrent claim blocks
     # here until the first commits; Postgres then re-checks claimed_at IS NULL.
-    result = await db.execute(
-        select(LegacyCredit)
-        .where(
-            LegacyCredit.phone_number == phone_number,
-            LegacyCredit.license_number == license_number,
-            LegacyCredit.claimed_at.is_(None),
+    await db.execute(text(f"SET LOCAL lock_timeout = '{LEGACY_LOCK_TIMEOUT}'"))
+    try:
+        result = await db.execute(
+            select(LegacyCredit)
+            .where(
+                LegacyCredit.phone_number == phone_number,
+                LegacyCredit.license_number == license_number,
+                LegacyCredit.claimed_at.is_(None),
+            )
+            .with_for_update()
         )
-        .with_for_update()
-    )
+    except DBAPIError as e:  # asyncpg LockNotAvailableError is not an OperationalError
+        if "lock timeout" in str(e):
+            raise_api_error(503, "SERVICE_UNAVAILABLE")
+        raise
     legacy = result.scalar_one_or_none()
 
     if legacy is None:
