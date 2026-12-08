@@ -1413,7 +1413,7 @@ async def test_purchase_consume_network_error_returns_503(
 # ---------------------------------------------------------------------------
 
 
-async def _pending_order_finalized_during_verify(db_session, auth, token):
+async def _pending_order_finalized_during_verify(db_session, auth, token, status="VERIFIED"):
     """Create a PENDING order, and a verify side effect that finalizes it behind the
     request's back (raw SQL, so the request's loaded ORM object stays PENDING)."""
     from sqlalchemy import text
@@ -1434,10 +1434,11 @@ async def _pending_order_finalized_during_verify(db_session, auth, token):
     async def finalize_concurrently(*_args):
         await db_session.execute(
             text(
-                "UPDATE purchase_orders SET status = 'VERIFIED', verified_at = now(), "
-                "google_order_id = 'GPA.stale-race' WHERE id = :id"
+                "UPDATE purchase_orders SET status = CAST(:status AS varchar), google_order_id = 'GPA.stale-race', "
+                "verified_at = CASE WHEN CAST(:status AS varchar) = 'VERIFIED' THEN now() END "
+                "WHERE id = :id"
             ),
-            {"id": order_id},
+            {"id": order_id, "status": status},
         )
 
     return order_id, finalize_concurrently
@@ -1615,3 +1616,106 @@ async def test_purchase_consumed_order_already_credited_is_not_credited_again(
     assert resp.status_code == 200
     assert await _purchase_tx_count(db_session, order_id) == 1
     assert await _order_status(db_session, order_id) == PurchaseStatus.VERIFIED.value
+
+
+async def test_purchase_stale_pending_resumes_consumed_order_and_credits_once(
+    authenticated_client, db_session, fake_redis
+):
+    """A concurrent request left the order CONSUMED (not yet credited). The stale
+    request must finalize it: one credit, order VERIFIED."""
+    auth = authenticated_client
+    order_id, finalize = await _pending_order_finalized_during_verify(
+        db_session, auth, "stale-consumed-token", status="CONSUMED"
+    )
+    already_consumed = GooglePurchaseResult(
+        order_id="GPA.stale-race",
+        purchase_state=0,
+        consumption_state=1,
+        acknowledgement_state=0,
+        purchase_time_millis="1708700000000",
+        already_consumed=True,
+    )
+    mock_svc = _mock_gp_service()
+
+    async def verify(*args):
+        await finalize(*args)
+        return already_consumed
+
+    mock_svc.verify_purchase = AsyncMock(side_effect=verify)
+
+    with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
+        resp = await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "stale-consumed-token"},
+            headers=auth.headers,
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["new_balance"] == 20  # 10 bonus + 10 purchase
+    assert await _purchase_tx_count(db_session, order_id) == 1
+    assert await _order_status(db_session, order_id) == PurchaseStatus.VERIFIED.value
+
+
+async def test_purchase_consume_error_keeps_google_order_id_on_failed_order(
+    authenticated_client, db_session, fake_redis
+):
+    """A FAILED order still records the Google order ID (admin lookup, conflict handling)."""
+    auth = authenticated_client
+    db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
+    await db_session.flush()
+    mock_svc = _mock_gp_service()
+    mock_svc.consume_purchase = AsyncMock(side_effect=ConnectionError("Network unreachable"))
+
+    with patch("app.routers.credits._create_google_play_service", return_value=mock_svc):
+        resp = await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "failed-google-id-token"},
+            headers=auth.headers,
+        )
+
+    assert resp.status_code == 503
+    result = await db_session.execute(
+        select(PurchaseOrder).where(PurchaseOrder.purchase_token == "failed-google-id-token")
+    )
+    order = result.scalar_one()
+    await db_session.refresh(order)
+    assert order.status == PurchaseStatus.FAILED.value
+    assert order.google_order_id == "GPA.1234-5678-9012-34567"
+
+
+async def test_purchase_finalize_other_integrity_error_is_not_treated_as_credited(
+    authenticated_client, db_session, fake_redis
+):
+    """Only the one-credit-per-order index means "already credited". Any other
+    integrity error must not mark the order VERIFIED."""
+    from sqlalchemy.exc import IntegrityError
+
+    auth = authenticated_client
+    db_session.add(AppConfig(key="credit_products", value=CREDIT_PRODUCTS_JSON))
+    order = PurchaseOrder(
+        user_id=auth.user_id,
+        product_id="credits_10",
+        purchase_token="other-integrity-token",
+        credits_amount=10,
+        status=PurchaseStatus.CONSUMED.value,
+    )
+    db_session.add(order)
+    await db_session.commit()
+    order_id = order.id
+
+    with (
+        patch("app.routers.credits._create_google_play_service", return_value=_mock_gp_service()),
+        patch(
+            "app.routers.credits.add_credits",
+            AsyncMock(side_effect=IntegrityError("other", {}, Exception("fk"))),
+        ),
+        pytest.raises(IntegrityError),
+    ):
+        await auth.client.post(
+            PURCHASE_URL,
+            json={"product_id": "credits_10", "purchase_token": "other-integrity-token"},
+            headers=auth.headers,
+        )
+
+    await db_session.rollback()
+    assert await _order_status(db_session, order_id) == PurchaseStatus.CONSUMED.value

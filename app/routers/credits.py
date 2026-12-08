@@ -29,7 +29,12 @@ from app.schemas.credits import (
 )
 from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.services.config_service import get_credit_products
-from app.services.credit_service import add_credits, cache_balance, get_balance
+from app.services.credit_service import (
+    add_credits,
+    cache_balance,
+    get_balance,
+    is_duplicate_purchase_credit,
+)
 from app.services.google_play_service import (
     GooglePlayService,
     GooglePlayVerificationError,
@@ -164,8 +169,10 @@ async def _finalize_purchase(
             db=db,
             redis=redis,
         )
-    except IntegrityError:
-        # uq_credit_transactions_purchase_reference: this order was already credited
+    except IntegrityError as exc:
+        if not is_duplicate_purchase_credit(exc):
+            raise
+        # This order was already credited: close it without a second credit
         await db.rollback()
         await db.execute(
             update(PurchaseOrder)
@@ -374,10 +381,20 @@ async def _consume_and_persist(req: ConsumeRequest, db: AsyncSession) -> Purchas
             exc,
             exc_info=True,
         )
-        await _set_order_status(req.order.id, PurchaseStatus.FAILED.value, db)
+        await _set_order_status(
+            req.order.id,
+            PurchaseStatus.FAILED.value,
+            db,
+            google_order_id=req.gp_result.order_id,
+        )
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
     if not consumed:
-        await _set_order_status(req.order.id, PurchaseStatus.FAILED.value, db)
+        await _set_order_status(
+            req.order.id,
+            PurchaseStatus.FAILED.value,
+            db,
+            google_order_id=req.gp_result.order_id,
+        )
         raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
 
     # Persist CONSUMED status

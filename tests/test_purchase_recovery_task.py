@@ -667,3 +667,31 @@ async def test_recover_order_already_credited_marks_verified_without_second_cred
         select(PurchaseOrder.status).where(PurchaseOrder.id == order_id)
     )
     assert status.scalar_one() == PurchaseStatus.VERIFIED.value
+
+
+@pytest.mark.asyncio
+async def test_recover_order_other_integrity_error_is_raised(db_session, fake_redis):
+    """Only the one-credit-per-order index means "already credited"; other integrity
+    errors propagate and leave the order CONSUMED for the next cycle."""
+    from sqlalchemy.exc import IntegrityError
+
+    user = await _create_user(db_session)
+    await _create_balance(db_session, user.id)
+    order = await _create_order(db_session, user.id)
+    await db_session.commit()
+    order_id = order.id
+
+    with (
+        patch(
+            "app.tasks.purchase_recovery.add_credits",
+            AsyncMock(side_effect=IntegrityError("other", {}, Exception("fk"))),
+        ),
+        pytest.raises(IntegrityError),
+    ):
+        await recover_order(order_id, db_session, fake_redis)
+
+    await db_session.rollback()
+    status = await db_session.execute(
+        select(PurchaseOrder.status).where(PurchaseOrder.id == order_id)
+    )
+    assert status.scalar_one() == PurchaseStatus.CONSUMED.value

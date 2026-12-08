@@ -24,7 +24,7 @@ import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.credit_transaction import TransactionType
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
-from app.services.credit_service import add_credits
+from app.services.credit_service import add_credits, is_duplicate_purchase_credit
 
 logger = logging.getLogger(__name__)
 
@@ -130,8 +130,10 @@ async def recover_order(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
             db=db,
             redis=redis,
         )
-    except IntegrityError:
-        # uq_credit_transactions_purchase_reference: already credited, only close the order
+    except IntegrityError as exc:
+        if not is_duplicate_purchase_credit(exc):
+            raise
+        # Already credited: only close the order
         await db.rollback()
         await db.execute(
             update(PurchaseOrder)
