@@ -161,18 +161,21 @@ class TestPingStats:
             PingStats(cycles_since_last_ping=0, rides_found=0)
         assert "batch_id" in str(exc_info.value)
 
-    def test_uuid_batch_id_accepted(self):
-        stats = PingStats(
-            batch_id="550e8400-e29b-41d4-a716-446655440000",
-            cycles_since_last_ping=0,
-            rides_found=0,
-        )
-        assert stats.batch_id == "550e8400-e29b-41d4-a716-446655440000"
+    def test_batch_id_at_max_length_accepted(self):
+        stats = PingStats(batch_id="x" * 64, cycles_since_last_ping=0, rides_found=0)
+        assert stats.batch_id == "x" * 64
 
     def test_oversized_batch_id_raises(self):
         """batch_id becomes a Redis key, so its size must stay bounded."""
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError) as exc_info:
             PingStats(batch_id="x" * 65, cycles_since_last_ping=0, rides_found=0)
+        assert exc_info.value.errors()[0]["type"] == "string_too_long"
+        assert "batch_id" in str(exc_info.value)
+
+    def test_empty_batch_id_raises(self):
+        with pytest.raises(ValidationError) as exc_info:
+            PingStats(batch_id="", cycles_since_last_ping=0, rides_found=0)
+        assert exc_info.value.errors()[0]["type"] == "string_too_short"
 
     def test_missing_cycles_since_last_ping_raises(self):
         with pytest.raises(ValidationError) as exc_info:
