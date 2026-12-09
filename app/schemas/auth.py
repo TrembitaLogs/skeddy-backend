@@ -20,6 +20,11 @@ def _validate_password_byte_length(v: str) -> str:
     return v
 
 
+# One mailbox, one account: addresses are stored and matched in lowercase
+# (users.email has a CHECK constraint to match).
+NormalizedEmail = Annotated[EmailStr, AfterValidator(str.lower)]
+
+
 PasswordStr = Annotated[
     str,
     Field(min_length=8),
@@ -31,7 +36,7 @@ PasswordStr = Annotated[
 class RegisterRequest(BaseModel):
     """Registration request schema."""
 
-    email: EmailStr
+    email: NormalizedEmail
     password: PasswordStr
     phone_number: str | None = None
 
@@ -48,7 +53,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     """Login request schema."""
 
-    email: EmailStr
+    email: NormalizedEmail
     password: str
 
 
@@ -76,7 +81,7 @@ class RefreshRequest(BaseModel):
 class ChangeEmailRequest(BaseModel):
     """Change email request schema."""
 
-    new_email: EmailStr
+    new_email: NormalizedEmail
     password: str
 
 
@@ -94,13 +99,13 @@ class ProfileResponse(BaseModel):
 class RequestResetRequest(BaseModel):
     """Password reset request schema."""
 
-    email: EmailStr
+    email: NormalizedEmail
 
 
 class ResetPasswordRequest(BaseModel):
     """Reset password with verification code schema."""
 
-    email: EmailStr
+    email: NormalizedEmail
     code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
     new_password: PasswordStr
 

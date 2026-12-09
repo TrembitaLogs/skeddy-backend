@@ -191,6 +191,8 @@ class UserAdmin(ModelView, model=User):
         from app.services.auth_service import hash_password, set_password
 
         password = data.pop("password", None)
+        if data.get("email"):
+            data["email"] = data["email"].strip().lower()  # ck_users_email_lowercase
         if is_created:
             if not password:
                 raise ValueError("Password is required when creating a user.")

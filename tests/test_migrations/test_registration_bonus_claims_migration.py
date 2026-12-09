@@ -3,6 +3,7 @@
 1. Upgrade backfills a claim for every live account that already got the bonus,
    with the same key the app computes (claims are not added for other accounts).
 2. Downgrade drops the table.
+3. The next migration lowercases stored emails and enforces it with a CHECK.
 """
 
 import asyncio
@@ -96,3 +97,22 @@ def test_downgrade_drops_table():
 
     rows = _sql("SELECT to_regclass('public.registration_bonus_claims')")
     assert rows[0][0] is None
+
+
+def test_lowercase_email_migration():
+    _run_alembic("upgrade", "2b7c4d9e1f30")
+    _sql(
+        "INSERT INTO users (id, email, password_hash, email_verified) VALUES "
+        "('00000000-0000-0000-0000-000000000003', 'Mixed.Case@Example.com', 'x', true)"
+    )
+
+    _run_alembic("upgrade", "head")
+
+    rows = _sql("SELECT email FROM users WHERE id = '00000000-0000-0000-0000-000000000003'")
+    assert rows[0][0] == "mixed.case@example.com"
+    with pytest.raises(Exception, match="ck_users_email_lowercase"):
+        _sql(
+            "INSERT INTO users (id, email, password_hash, email_verified) VALUES "
+            "(gen_random_uuid(), 'Upper@example.com', 'x', true)"
+        )
+    _run_alembic("downgrade", "2b7c4d9e1f30")
