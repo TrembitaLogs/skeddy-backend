@@ -4,7 +4,11 @@ from unittest.mock import AsyncMock, patch
 
 from redis.exceptions import RedisError
 
-from app.services.email_service import send_email_change_code, send_password_reset_code
+from app.services.email_service import (
+    send_email_change_code,
+    send_password_reset_code,
+    send_verification_code,
+)
 
 _PASSWORD = "securePass1"
 
@@ -63,7 +67,7 @@ async def test_daily_cap_holds_after_the_hourly_window(fake_redis):
             for _ in range(5):
                 await send_email_change_code(address, "123456", redis=fake_redis)
             # The hourly window ends; the daily counter keeps going.
-            await fake_redis.delete(f"mail_budget:3600:{address}")
+            await fake_redis.delete(f"mail_budget:unsolicited:3600:{address}")
 
     assert _sent_to(send, address) == 10
 
@@ -87,3 +91,34 @@ async def test_spent_budget_does_not_block_password_reset(app_client, fake_redis
 
     reset_mails = [c for c in send.call_args_list if "654321" in c.args[0].get_content()]
     assert len(reset_mails) == 1
+
+
+async def test_register_resend_loop_cannot_flood_verification_codes(app_client):
+    victim = "codes@example.org"
+    with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
+        for _ in range(3):
+            reg = await app_client.post(
+                "/api/v1/auth/register", json={"email": victim, "password": _PASSWORD}
+            )
+            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            for _ in range(3):
+                resp = await app_client.post("/api/v1/auth/resend-verification", headers=headers)
+                assert resp.status_code == 200
+            resp = await app_client.request(
+                "DELETE", "/api/v1/auth/account", json={"password": _PASSWORD}, headers=headers
+            )
+            assert resp.status_code == 200
+
+    codes = [c for c in send.call_args_list if c.args[0]["Subject"] != "Welcome to Skeddy"]
+    assert len(codes) == 5
+
+
+async def test_change_email_flood_does_not_block_verification_code(fake_redis):
+    """Kinds have separate budgets: a stranger's change-email flood cannot use up the owner's."""
+    address = "owner@example.org"
+    with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
+        for _ in range(6):
+            await send_email_change_code(address, "111111", redis=fake_redis)
+        await send_verification_code(address, "222222", redis=fake_redis)
+
+    assert any("222222" in c.args[0].get_content() for c in send.call_args_list)
