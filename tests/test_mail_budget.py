@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from redis.exceptions import RedisError
 
-from app.services.email_service import send_password_reset_code
+from app.services.email_service import send_email_change_code, send_password_reset_code
 
 _PASSWORD = "securePass1"
 
@@ -61,7 +61,7 @@ async def test_daily_cap_holds_after_the_hourly_window(fake_redis):
     with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
         for _ in range(3):
             for _ in range(5):
-                await send_password_reset_code(address, "123456", redis=fake_redis)
+                await send_email_change_code(address, "123456", redis=fake_redis)
             # The hourly window ends; the daily counter keeps going.
             await fake_redis.delete(f"mail_budget:3600:{address}")
 
@@ -69,9 +69,21 @@ async def test_daily_cap_holds_after_the_hourly_window(fake_redis):
 
 
 async def test_redis_error_does_not_block_mail(fake_redis, monkeypatch):
-    """A Redis outage must not stop password-reset codes."""
+    """A Redis outage must not stop mail."""
     monkeypatch.setattr(fake_redis, "incr", AsyncMock(side_effect=RedisError("down")))
     with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
-        await send_password_reset_code("user@example.org", "123456", redis=fake_redis)
+        await send_email_change_code("user@example.org", "123456", redis=fake_redis)
 
     assert _sent_to(send, "user@example.org") == 1
+
+
+async def test_spent_budget_does_not_block_password_reset(app_client, fake_redis):
+    """Recovery mail must not be blockable by someone flooding the address."""
+    victim = "recover@example.org"
+    with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
+        for _ in range(6):
+            await send_email_change_code(victim, "123456", redis=fake_redis)
+        await send_password_reset_code(victim, "654321", redis=fake_redis)
+
+    reset_mails = [c for c in send.call_args_list if "654321" in c.args[0].get_content()]
+    assert len(reset_mails) == 1

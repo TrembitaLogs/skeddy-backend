@@ -98,7 +98,9 @@ def _resolve_template(
 
 
 # Per-recipient budget: (window seconds, max mails). Requester-keyed rate limits
-# do not stop many IPs or throwaway accounts from mailing one address.
+# do not stop many IPs or throwaway accounts from mailing one address. Applies
+# only to mail a stranger can aim at any address (welcome, email-change code):
+# budgeting reset codes would let that stranger block account recovery.
 _MAIL_BUDGET = ((3600, 5), (86400, 10))
 
 
@@ -121,10 +123,10 @@ async def _recipient_over_budget(redis: Redis, to_email: str) -> bool:
 
 
 async def _send_email(
-    to_email: str, subject: str, body: str, log_label: str, redis: Redis | None
+    to_email: str, subject: str, body: str, log_label: str, budget_redis: Redis | None = None
 ) -> None:
-    """Send an email via SMTP, unless the recipient's budget is spent (then skip silently)."""
-    if redis is not None and await _recipient_over_budget(redis, to_email):
+    """Send an email via SMTP. With budget_redis, skip silently once the recipient's budget is spent."""
+    if budget_redis is not None and await _recipient_over_budget(budget_redis, to_email):
         logger.warning("%s to %s skipped: recipient mail budget spent", log_label, to_email)
         return
     message = EmailMessage()
@@ -169,11 +171,13 @@ async def _send_code_email(
     language: str = "en",
     db: AsyncSession | None = None,
     redis: Redis | None = None,
+    budgeted: bool = False,
 ) -> None:
     """Send a templated code email (shared logic for all code-based emails)."""
     templates = await _get_templates(db, redis)
     t = _resolve_template(templates, template_type, language)
-    await _send_email(to_email, t["subject"], t["body"].format(code=code), log_label, redis)
+    body = t["body"].format(code=code)
+    await _send_email(to_email, t["subject"], body, log_label, redis if budgeted else None)
 
 
 async def send_password_reset_code(
@@ -197,8 +201,9 @@ async def send_email_change_code(
     redis: Redis | None = None,
 ) -> None:
     """Send a verification code for email change request."""
+    # Any account can aim this at any address.
     await _send_code_email(
-        to_email, code, "EMAIL_CHANGE", "Email change code", language, db, redis
+        to_email, code, "EMAIL_CHANGE", "Email change code", language, db, redis, budgeted=True
     )
 
 

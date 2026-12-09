@@ -93,11 +93,13 @@ into `registration_bonus_claims` (no FK to `users`) and grants the bonus only
 when that insert creates the row. Deleting the account and registering the same
 address again does not reset the claim.
 
-**Mail budget**: every system mail (welcome, verification, reset, email-change
-codes) counts against the recipient address: at most 5 per hour and 10 per day
+**Mail budget**: mail that a stranger can aim at any address (the welcome mail
+from `/register` and the code from `/change-email`) counts against the
+recipient address: at most 5 per hour and 10 per day
 (`mail_budget:{window}:{address}` in Redis). Over budget the mail is skipped
-silently and the endpoint still returns 200. When Redis is unavailable the mail
-is sent (fail-open, so reset codes keep working).
+silently and the endpoint still returns 200. Password-reset and verification
+codes are not budgeted, so flooding an address cannot block account recovery;
+they keep their own limits. When Redis is unavailable the mail is sent.
 
 ---
 
