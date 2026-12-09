@@ -53,6 +53,7 @@ from app.services.auth_service import (
     get_user_by_phone,
     hash_password,
     hash_refresh_token,
+    lock_password_if_current,
     record_failed_login,
     refresh_tokens,
     release_login_attempt,
@@ -200,6 +201,8 @@ async def login(
     password_valid = verify_password(
         body.password, user.password_hash if user else get_dummy_hash()
     )
+    if user and password_valid:
+        password_valid = await lock_password_if_current(db, user.id, user.password_hash)
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
     if not user or not password_valid:

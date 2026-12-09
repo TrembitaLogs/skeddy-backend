@@ -151,6 +151,9 @@ class UserAdmin(ModelView, model=User):
     # Exclude sensitive/complex fields from edit form
     form_excluded_columns: ClassVar = [
         User.password_hash,
+        # Set only by set_password: a form round-trip has second precision and
+        # would move the revocation point back.
+        User.password_changed_at,
         User.fcm_token,
         User.refresh_tokens,
         User.paired_device,
@@ -197,10 +200,7 @@ class UserAdmin(ModelView, model=User):
             if session is None:
                 raise ValueError("User is not attached to a session.")
             # Same revocation as the user-facing doors, in sqladmin's transaction.
-            # The form re-submits password_changed_at, so set it in data too.
-            data["password_changed_at"] = await set_password(
-                session, model, hash_password(password)
-            )
+            await set_password(session, model, hash_password(password))
 
         action = "created" if is_created else "updated"
         audit_logger.info(

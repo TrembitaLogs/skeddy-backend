@@ -251,6 +251,19 @@ async def lock_user_row(db: AsyncSession, user_id: UUID) -> None:
     await db.execute(select(User.id).where(User.id == user_id).with_for_update())
 
 
+async def lock_password_if_current(db: AsyncSession, user_id: UUID, verified_hash: str) -> bool:
+    """FOR SHARE on the user row, then confirm the hash just verified is still stored.
+
+    Call after a successful password check and keep the transaction open until
+    the new token commits. A password change that committed during bcrypt makes
+    this return False; one that starts later waits and then deletes the token.
+    """
+    current = await db.scalar(
+        select(User.password_hash).where(User.id == user_id).with_for_update(read=True)
+    )
+    return current == verified_hash
+
+
 async def set_password(db: AsyncSession, user: User, password_hash: str) -> datetime:
     """Store a new password hash and delete every credential issued from the old one.
 

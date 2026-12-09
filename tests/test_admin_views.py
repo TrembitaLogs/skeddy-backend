@@ -135,8 +135,7 @@ class TestUserAdmin:
     @pytest.mark.asyncio
     async def test_on_model_change_edit_new_password_hashes_and_strips(self, db_session):
         """Providing a new password on edit hashes it into password_hash, stamps
-        password_changed_at in data (the form re-submits that column) and still
-        strips the virtual 'password' key from data."""
+        password_changed_at and still strips the virtual 'password' key from data."""
         from app.services.auth_service import verify_password
 
         view = UserAdmin()
@@ -149,7 +148,12 @@ class TestUserAdmin:
 
         assert "password" not in data
         assert verify_password("new-secret-123", user.password_hash)
-        assert data["password_changed_at"] == user.password_changed_at is not None
+        assert user.password_changed_at is not None
+        assert "password_changed_at" not in data
+
+    def test_password_changed_at_is_not_editable(self):
+        """Only set_password writes it: a form round-trip would truncate it to seconds."""
+        assert User.password_changed_at in UserAdmin.form_excluded_columns
 
     @pytest.mark.asyncio
     async def test_on_model_change_create_hashes_and_strips_password(self):

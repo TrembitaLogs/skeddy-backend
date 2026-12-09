@@ -175,8 +175,7 @@ class TestAdminPasswordEditRevokes:
             yield db_session
 
         monkeypatch.setattr(UserAdmin, "session_maker", staticmethod(_session_maker))
-        # The edit form re-submits the stored password_changed_at (empty here).
-        data = {"password": _NEW_PASSWORD, "password_changed_at": None}
+        data = {"password": _NEW_PASSWORD}
 
         await UserAdmin().update_model(MagicMock(), device_headers.user_id, data)
 
@@ -270,3 +269,94 @@ class TestRefreshRotationRace:
                     await s.commit()
 
         assert survivors == []
+
+
+class TestLoginRacingPasswordChange:
+    """A login that verified the old password must not commit a token after the change."""
+
+    @staticmethod
+    def _change_password_in_another_transaction(user_id: UUID) -> None:
+        """Commit a password change from a separate connection, while the login waits."""
+        import threading
+
+        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+        from sqlalchemy.pool import NullPool
+
+        from tests.conftest import TEST_DATABASE_URL
+
+        async def run():
+            engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+            try:
+                async with AsyncSession(engine) as s:
+                    await set_password(s, await s.get(User, user_id), "rotated-hash")
+                    await s.commit()
+            finally:
+                await engine.dispose()
+
+        # Own thread and event loop: the login's loop is blocked inside bcrypt.
+        thread = threading.Thread(target=lambda: asyncio.run(run()))
+        thread.start()
+        thread.join()
+
+    @pytest.mark.parametrize(
+        ("module", "url", "extra"),
+        [
+            ("app.routers.auth", "/api/v1/auth/login", {}),
+            (
+                "app.services.pairing_service",
+                "/api/v1/auth/search-login",
+                {"device_id": "race-device-001", "timezone": "America/New_York"},
+            ),
+        ],
+    )
+    async def test_change_during_bcrypt_leaves_no_token(
+        self, app_client, monkeypatch, module, url, extra
+    ):
+        from importlib import import_module
+
+        from sqlalchemy import delete
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+        from app.database import get_db
+        from app.main import app
+        from app.services.auth_service import hash_password, verify_password
+        from tests.conftest import _test_engine
+
+        maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+        email = f"login-race-{uuid4()}@example.com"
+        async with maker() as s:
+            user = User(email=email, password_hash=hash_password(_PASSWORD))
+            s.add(user)
+            await s.commit()
+            uid = user.id
+
+        async def real_db():
+            async with maker() as s:
+                yield s
+
+        def racing_verify(password, hashed):
+            ok = verify_password(password, hashed)
+            self._change_password_in_another_transaction(uid)
+            return ok
+
+        monkeypatch.setitem(app.dependency_overrides, get_db, real_db)
+        monkeypatch.setattr(import_module(module), "verify_password", racing_verify)
+        try:
+            resp = await app_client.post(
+                url, json={"email": email, "password": _PASSWORD, **extra}
+            )
+
+            async with maker() as s:
+                refresh = (
+                    await s.execute(select(RefreshToken).where(RefreshToken.user_id == uid))
+                ).all()
+                devices = (
+                    await s.execute(select(PairedDevice).where(PairedDevice.user_id == uid))
+                ).all()
+            assert resp.status_code == 401
+            assert resp.json()["error"]["code"] == "INVALID_CREDENTIALS"
+            assert refresh == [] and devices == []
+        finally:
+            async with maker() as s:
+                await s.execute(delete(User).where(User.id == uid))
+                await s.commit()
