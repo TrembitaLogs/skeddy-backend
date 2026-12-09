@@ -324,7 +324,8 @@ async def verify_email(
     pending_email = None
     if raw:
         data = json.loads(raw)
-        pending_email = data.get("new_email")
+        # Lowercased here too: codes stored before emails were normalized keep their case.
+        pending_email = (data.get("new_email") or "").lower() or None
 
     # For initial verification (no pending email change), check if already verified
     if not pending_email and current_user.email_verified:

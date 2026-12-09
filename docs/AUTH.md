@@ -100,11 +100,14 @@ when that insert creates the row. Deleting the account and registering the same
 address again does not reset the claim.
 
 **Mail budget**: mail that a stranger can aim at any address counts against the
-recipient address, at most 5 per hour and 10 per day per kind, in Redis
-(`mail_budget:{kind}:{window}:{address}`). Kinds have separate counters, so a
-flood of one cannot block another: `unsolicited` (the welcome mail from
-`/register` and the code from `/change-email`) and `verification` (codes from
-`/resend-verification`, which a register/delete loop can aim at any address).
+recipient address, in Redis (`mail_budget:{kind}:{window}:{address}`). Kinds
+have separate counters, so a flood of one cannot block another:
+`unsolicited` (the welcome mail from `/register` and the code from
+`/change-email`): 5 per hour, 10 per day; `verification` (codes from
+`/resend-verification`, which a register/delete loop can aim at any address):
+15 per hour, 50 per day. One account can request only 3 codes an hour, so the
+higher verification cap costs the owner nothing and makes it expensive for a
+stranger to spend the budget before the owner registers.
 Over budget the mail is skipped silently and the endpoint still returns 200.
 Password-reset codes are not budgeted: a stranger could spend that budget and
 block account recovery; `/request-reset` keeps its 1/min per-IP limit. When

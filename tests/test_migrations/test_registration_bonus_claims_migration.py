@@ -116,3 +116,21 @@ def test_lowercase_email_migration():
             "(gen_random_uuid(), 'Upper@example.com', 'x', true)"
         )
     _run_alembic("downgrade", "2b7c4d9e1f30")
+
+
+def test_lowercase_migration_names_case_duplicates():
+    _run_alembic("upgrade", "2b7c4d9e1f30")
+    _sql("DELETE FROM users")
+    _sql(
+        "INSERT INTO users (id, email, password_hash, email_verified) VALUES "
+        "('00000000-0000-0000-0000-00000000000a', 'Twin@example.com', 'x', true), "
+        "('00000000-0000-0000-0000-00000000000b', 'twin@example.com', 'x', true)"
+    )
+
+    with pytest.raises(RuntimeError) as failure:
+        _run_alembic("upgrade", "head")
+
+    message = str(failure.value)
+    assert "twin@example.com" in message
+    assert "00000000-0000-0000-0000-00000000000a" in message
+    _sql("DELETE FROM users")

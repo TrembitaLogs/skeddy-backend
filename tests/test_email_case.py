@@ -76,3 +76,20 @@ async def test_database_rejects_mixed_case_email(db_session):
 
     with pytest.raises(IntegrityError):
         await db_session.flush()
+
+
+async def test_pending_email_change_stored_before_deploy_is_lowercased(app_client, fake_redis):
+    """Codes stored before lowercasing carry the original case; verify must not 409."""
+    from app.services.auth_service import store_verify_code
+
+    reg = (await _register(app_client, "pending@example.com")).json()
+    headers = {"Authorization": f"Bearer {reg['access_token']}"}
+    await store_verify_code(fake_redis, reg["user_id"], "593817", new_email="New.Addr@Example.com")
+
+    resp = await app_client.post(
+        "/api/v1/auth/verify-email", json={"code": "593817"}, headers=headers
+    )
+
+    assert resp.status_code == 200
+    me = await app_client.get("/api/v1/auth/me", headers=headers)
+    assert me.json()["email"] == "new.addr@example.com"

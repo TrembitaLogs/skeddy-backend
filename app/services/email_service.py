@@ -97,12 +97,17 @@ def _resolve_template(
     return fallback.get(language) or fallback.get("en", {"subject": "", "body": ""})
 
 
-# Per-recipient budget: (window seconds, max mails). Requester-keyed rate limits
-# do not stop many IPs or throwaway accounts from mailing one address. Each
-# kind has its own counters, so a flood of one kind cannot block another:
-# "unsolicited" (welcome, email-change code) and "verification". Reset codes
+# Per-recipient budgets: kind -> ((window seconds, max mails), ...). Requester-keyed
+# rate limits do not stop many IPs or throwaway accounts from mailing one address.
+# Kinds keep separate counters so a flood of one cannot block another. Reset codes
 # are not budgeted: a stranger could spend that budget and block recovery.
-_MAIL_BUDGET = ((3600, 5), (86400, 10))
+_MAIL_BUDGETS = {
+    # Welcome mail and change-email code: anyone can aim them at any address.
+    "unsolicited": ((3600, 5), (86400, 10)),
+    # One account can ask for only 3 codes an hour, so the owner needs few; a high
+    # cap makes blocking the owner cost many throwaway register/delete cycles.
+    "verification": ((3600, 15), (86400, 50)),
+}
 
 
 async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool:
@@ -112,7 +117,7 @@ async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool
     """
     address = to_email.strip().lower()
     try:
-        for window, limit in _MAIL_BUDGET:
+        for window, limit in _MAIL_BUDGETS[kind]:
             key = f"mail_budget:{kind}:{window}:{address}"
             sent = int(await redis.incr(key))
             await redis.expire(key, window, nx=True)
@@ -132,7 +137,13 @@ async def _send_email(
     budget: str | None = None,
 ) -> None:
     """Send an email via SMTP. With a budget kind, skip silently once it is spent."""
-    if budget and redis is not None and await _recipient_over_budget(redis, to_email, budget):
+    if budget is not None and redis is None:
+        logger.error("%s to %s sent without its recipient budget: no Redis", log_label, to_email)
+    elif (
+        budget is not None
+        and redis is not None
+        and await _recipient_over_budget(redis, to_email, budget)
+    ):
         logger.warning("%s to %s skipped: recipient mail budget spent", log_label, to_email)
         return
     message = EmailMessage()

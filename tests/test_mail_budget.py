@@ -96,7 +96,7 @@ async def test_spent_budget_does_not_block_password_reset(app_client, fake_redis
 async def test_register_resend_loop_cannot_flood_verification_codes(app_client):
     victim = "codes@example.org"
     with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
-        for _ in range(3):
+        for _ in range(6):
             reg = await app_client.post(
                 "/api/v1/auth/register", json={"email": victim, "password": _PASSWORD}
             )
@@ -109,8 +109,10 @@ async def test_register_resend_loop_cannot_flood_verification_codes(app_client):
             )
             assert resp.status_code == 200
 
+    # Higher than the unsolicited cap: one account can only ask for 3 per hour, and
+    # a low cap would let two throwaway accounts block the real owner's code.
     codes = [c for c in send.call_args_list if c.args[0]["Subject"] != "Welcome to Skeddy"]
-    assert len(codes) == 5
+    assert len(codes) == 15
 
 
 async def test_change_email_flood_does_not_block_verification_code(fake_redis):
@@ -122,3 +124,14 @@ async def test_change_email_flood_does_not_block_verification_code(fake_redis):
         await send_verification_code(address, "222222", redis=fake_redis)
 
     assert any("222222" in c.args[0].get_content() for c in send.call_args_list)
+
+
+async def test_budgeted_mail_without_redis_is_logged(caplog):
+    """A call site that forgets Redis must not lose the cap silently."""
+    with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock):
+        await send_email_change_code("nobudget@example.org", "123456", redis=None)
+
+    assert any(
+        r.levelname == "ERROR" and "without its recipient budget" in r.getMessage()
+        for r in caplog.records
+    )
