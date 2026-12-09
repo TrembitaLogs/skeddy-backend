@@ -220,3 +220,27 @@ async def test_token_without_jti_still_works(app_client, db_session):
 
     me_resp = await app_client.get(ME_URL, headers={"Authorization": f"Bearer {legacy_token}"})
     assert me_resp.status_code == 200
+
+
+async def test_logout_clears_fcm_token(app_client, db_session):
+    """After logout the account no longer receives pushes on this install."""
+    from sqlalchemy import select
+
+    data = await _register_and_get_tokens(app_client, email="logout-fcm@example.com")
+    headers = {"Authorization": f"Bearer {data['access_token']}"}
+    resp = await app_client.post(
+        "/api/v1/fcm/register", json={"fcm_token": "logout_fcm_token"}, headers=headers
+    )
+    assert resp.status_code == 200
+
+    resp = await app_client.post(LOGOUT_URL, headers=headers)
+    assert resp.status_code == 200
+
+    token = (
+        await db_session.execute(
+            select(User.fcm_token)
+            .where(User.email == "logout-fcm@example.com")
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert token is None

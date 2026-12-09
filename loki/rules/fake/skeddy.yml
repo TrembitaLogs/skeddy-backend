@@ -9,8 +9,11 @@ groups:
     interval: 1m
     rules:
 
-      # Any log line tagged FATAL/CRITICAL/panic in an application container —
-      # page immediately. Infra containers (loki, grafana, promtail, alertmanager,
+      # Any CRITICAL/FATAL record in an application container — page immediately.
+      # Select on the structured `level` label (promtail extracts it from JSON
+      # logs), never on free text: uvicorn access lines carry no level and their
+      # request path is attacker-controlled. skeddy-db and skeddy-backup have
+      # their own rules below. Infra containers (loki, grafana, promtail, alertmanager,
       # alert-bridge) are excluded because their own request/query logs echo the
       # pattern back when someone opens the alert in Grafana, which would create
       # a self-feedback loop.
@@ -18,8 +21,7 @@ groups:
         expr: |
           sum by (container) (
             count_over_time(
-              {project="skeddy-backend", container!~"skeddy-(loki|grafana|promtail|alertmanager|alert-bridge)"}
-                |~ "(?i)\\b(fatal|critical|panic|unhandled exception)\\b" [1m]
+              {project="skeddy-backend", container!~"skeddy-(loki|grafana|promtail|alertmanager|alert-bridge)", level=~"(?i)critical|fatal"} [1m]
             )
           ) > 0
         for: 0m
@@ -27,10 +29,10 @@ groups:
           severity: critical
         annotations:
           summary: 'Critical log line in {{ $labels.container }}'
-          description: '{{ $value }} matching line(s) in the last minute. Pattern: fatal|critical|panic|unhandled exception'
-          loki_query: '{container="{{ $labels.container }}"} |~ "(?i)\\b(fatal|critical|panic|unhandled exception)\\b"'
+          description: '{{ $value }} CRITICAL/FATAL record(s) in the last minute'
+          loki_query: '{container="{{ $labels.container }}", level=~"(?i)critical|fatal"}'
           grafana_url: |-
-            {{- $q := printf `{container="%s"}` $labels.container -}}
+            {{- $q := printf `{container="%s", level=~"(?i)critical|fatal"}` $labels.container -}}
             https://logs.skeddy.net/explore?left={{ printf `{"datasource":"Loki","queries":[{"expr":%q}],"range":{"from":"now-30m","to":"now"}}` $q | urlquery }}
 
       # Sustained error rate from the app — likely regression, not a one-off.
@@ -38,7 +40,7 @@ groups:
         expr: |
           sum by (container) (
             rate(
-              {container="skeddy-app"} |~ "(?i)\\b(error|exception|traceback)\\b" [5m]
+              {container="skeddy-app", level=~"(?i)error|critical|fatal"} [5m]
             )
           ) > 0.5
         for: 5m
@@ -47,9 +49,9 @@ groups:
         annotations:
           summary: 'skeddy-app error rate > 0.5/s for 5m'
           description: 'Current rate: {{ printf "%.2f" $value }} errors/s'
-          loki_query: '{container="skeddy-app"} |~ "(?i)\\b(error|exception|traceback)\\b"'
+          loki_query: '{container="skeddy-app", level=~"(?i)error|critical|fatal"}'
           grafana_url: |-
-            {{- $q := `{container="skeddy-app"}` -}}
+            {{- $q := `{container="skeddy-app", level=~"(?i)error|critical|fatal"}` -}}
             https://logs.skeddy.net/explore?left={{ printf `{"datasource":"Loki","queries":[{"expr":%q}],"range":{"from":"now-1h","to":"now"}}` $q | urlquery }}
 
       # Postgres spitting FATAL/ERROR — could be auth, disk, or query failures.

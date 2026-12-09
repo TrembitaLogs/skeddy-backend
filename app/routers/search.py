@@ -138,6 +138,7 @@ async def get_status(
     responses=responses_for(
         {
             401: DEVICE_TOKEN_ERRORS,
+            403: ["EMAIL_NOT_VERIFIED"],
             422: ["VALIDATION_ERROR"],
             429: ["RATE_LIMIT_EXCEEDED"],
             500: ["INTERNAL_ERROR"],
@@ -154,5 +155,9 @@ async def device_override(
     redis: Redis = Depends(get_redis),
 ):
     """Override search active status from a paired Search device."""
+    if body.active:
+        user = await db.get(User, device.user_id)
+        if user is None or not user.email_verified:
+            raise HTTPException(status_code=403, detail="EMAIL_NOT_VERIFIED")
     await set_search_active(db, device.user_id, active=body.active, redis=redis)
     return OkResponse()

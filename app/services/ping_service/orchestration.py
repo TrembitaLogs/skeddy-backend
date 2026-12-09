@@ -77,7 +77,7 @@ async def handle_force_update(
 async def resolve_search_state(
     db: AsyncSession,
     user_id: UUID,
-    device_id: UUID,
+    hardware_device_id: str,  # PairedDevice.device_id, the cluster key namespace (not .id)
     redis: Redis,
     configs: PingConfigs,
     filters: SearchFilters,
@@ -105,7 +105,7 @@ async def resolve_search_state(
 
     # Cluster gate — coordinate search among clustered devices
     cluster_result = await cluster_gate(
-        device_id=str(device_id),
+        device_id=hardware_device_id,
         redis=redis,
         clustering_enabled=configs.clustering_enabled,
     )

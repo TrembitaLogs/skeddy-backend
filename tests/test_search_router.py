@@ -310,9 +310,10 @@ async def test_device_override_with_invalid_token_returns_401(app_client):
 # --- 7.5 Test 3: valid device, active=True → 200, {"ok": true} ---
 
 
-async def test_device_override_active_true_returns_ok(app_client):
+async def test_device_override_active_true_returns_ok(app_client, db_session):
     """POST /search/device-override with valid device, active=True -> 200."""
-    await _register_and_get_tokens(app_client, email="devoverride1@example.com")
+    reg = await _register_and_get_tokens(app_client, email="devoverride1@example.com")
+    await _verify_email_in_db(db_session, reg["user_id"])
     pairing = await _pair_device(
         app_client, "devoverride1@example.com", device_id="override-dev-001"
     )
@@ -350,9 +351,10 @@ async def test_device_override_active_false_returns_ok(app_client):
 # --- 7.5 Test 5: verify is_active actually updates in DB for device's user ---
 
 
-async def test_device_override_updates_is_active_in_db(app_client):
+async def test_device_override_updates_is_active_in_db(app_client, db_session):
     """POST /search/device-override changes is_active, verified via GET /search/status."""
     reg = await _register_and_get_tokens(app_client, email="devoverride3@example.com")
+    await _verify_email_in_db(db_session, reg["user_id"])
     pairing = await _pair_device(
         app_client, "devoverride3@example.com", device_id="override-dev-003"
     )
@@ -377,9 +379,10 @@ async def test_device_override_updates_is_active_in_db(app_client):
 # --- 7.5 Test 6: idempotent behavior ---
 
 
-async def test_device_override_idempotent(app_client):
+async def test_device_override_idempotent(app_client, db_session):
     """POST /search/device-override called twice with same value -> both 200."""
-    await _register_and_get_tokens(app_client, email="devoverride4@example.com")
+    reg = await _register_and_get_tokens(app_client, email="devoverride4@example.com")
+    await _verify_email_in_db(db_session, reg["user_id"])
     pairing = await _pair_device(
         app_client, "devoverride4@example.com", device_id="override-dev-004"
     )
@@ -390,6 +393,37 @@ async def test_device_override_idempotent(app_client):
 
     assert resp1.status_code == 200
     assert resp2.status_code == 200
+
+
+async def test_device_override_unverified_email_activate_returns_403(app_client):
+    """An unverified user cannot activate search through the device (start_search gate)."""
+    reg = await _register_and_get_tokens(app_client, email="devoverride5@example.com")
+    pairing = await _pair_device(
+        app_client, "devoverride5@example.com", device_id="override-dev-005"
+    )
+    dev_hdrs = _device_headers(pairing["device_token"], "override-dev-005")
+
+    resp = await app_client.post(DEVICE_OVERRIDE_URL, json={"active": True}, headers=dev_hdrs)
+
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "EMAIL_NOT_VERIFIED"
+    status_resp = await app_client.get(
+        SEARCH_STATUS_URL, headers=_auth_header(reg["access_token"])
+    )
+    assert status_resp.json()["is_active"] is False
+
+
+async def test_device_override_unverified_email_deactivate_returns_ok(app_client):
+    """Deactivation stays ungated."""
+    await _register_and_get_tokens(app_client, email="devoverride6@example.com")
+    pairing = await _pair_device(
+        app_client, "devoverride6@example.com", device_id="override-dev-006"
+    )
+    dev_hdrs = _device_headers(pairing["device_token"], "override-dev-006")
+
+    resp = await app_client.post(DEVICE_OVERRIDE_URL, json={"active": False}, headers=dev_hdrs)
+
+    assert resp.status_code == 200
 
 
 # ===== GET /search/status force_update (Task 9.1) =====
