@@ -1,6 +1,8 @@
 services:
   app:
     build: !reset null
+    # deploy.sh exports APP_IMAGE. For manual commands against the prod pair:
+    #   APP_IMAGE=$(docker inspect -f '{{.Config.Image}}' skeddy-app) docker compose ... logs app
     image: ${APP_IMAGE:?APP_IMAGE must be set}
     environment:
       - APP_VERSION=${APP_VERSION:-}
