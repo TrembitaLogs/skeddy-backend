@@ -4,10 +4,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import bcrypt
 import pytest
+from redis.exceptions import RedisError
 
 from app.admin.auth import AdminAuth
 from app.config import settings
 from app.services.auth_service import hash_password
+
+
+@pytest.fixture(autouse=True)
+def _app_redis(fake_redis, monkeypatch):
+    """AdminAuth keeps its sessions and attempt counters in app.redis.redis_client."""
+    monkeypatch.setattr("app.redis.redis_client", fake_redis)
+    return fake_redis
 
 
 class TestAdminAuthLogin:
@@ -147,13 +155,14 @@ class TestAdminAuthAuthenticate:
         request = MagicMock()
         return request
 
-    async def test_authenticate_returns_true_when_session_has_admin_authenticated_true(
-        self, auth_backend, mock_request
-    ):
-        """Test AdminAuth.authenticate() returns True when session has admin_authenticated=True."""
-        mock_request.session = {"admin_authenticated": True}
+    async def test_authenticate_returns_true_after_login(self, auth_backend, monkeypatch):
+        """A session created by login() authenticates."""
+        monkeypatch.setattr(settings, "ADMIN_USERNAME", _ADMIN)
+        monkeypatch.setattr(settings, "ADMIN_PASSWORD", hash_password(_ADMIN_PW))
+        req = _request()
+        assert await auth_backend.login(req) is True
 
-        result = await auth_backend.authenticate(mock_request)
+        result = await auth_backend.authenticate(_request(session=dict(req.session)))
 
         assert result is True
 
@@ -176,6 +185,124 @@ class TestAdminAuthAuthenticate:
         result = await auth_backend.authenticate(mock_request)
 
         assert result is False
+
+
+_ADMIN = "test_admin"
+_ADMIN_PW = "test_secure_password"
+
+
+def _request(form=None, session=None, ip="203.0.113.7"):
+    """A request as sqladmin hands it to AdminAuth; session is the decoded cookie."""
+    request = MagicMock()
+    request.session = {} if session is None else session
+    request.client.host = ip
+    request.form = AsyncMock(
+        return_value=form if form is not None else {"username": _ADMIN, "password": _ADMIN_PW}
+    )
+    return request
+
+
+_WRONG = {"username": _ADMIN, "password": "wrong_password"}
+
+
+@pytest.fixture
+def admin_creds(monkeypatch):
+    monkeypatch.setattr(settings, "ADMIN_USERNAME", _ADMIN)
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD", hash_password(_ADMIN_PW))
+
+
+class TestAdminServerSession:
+    """C1: the server, not the signed cookie alone, decides whether an admin session is live."""
+
+    async def test_signed_cookie_without_server_session_is_rejected(self):
+        # A cookie from before server sessions, or one forged with a leaked key.
+        request = _request(session={"admin_authenticated": True})
+
+        assert await AdminAuth(secret_key="k").authenticate(request) is False
+
+    async def test_logout_ends_a_replayed_cookie(self, admin_creds):
+        backend = AdminAuth(secret_key="k")
+        req = _request()
+        assert await backend.login(req) is True
+        captured = dict(req.session)
+        assert await backend.authenticate(_request(session=dict(captured))) is True
+
+        await backend.logout(req)
+
+        assert await backend.authenticate(_request(session=dict(captured))) is False
+
+    async def test_admin_password_rotation_ends_sessions(self, admin_creds, monkeypatch):
+        backend = AdminAuth(secret_key="k")
+        req = _request()
+        assert await backend.login(req) is True
+
+        monkeypatch.setattr(settings, "ADMIN_PASSWORD", hash_password("rotated-password-9"))
+
+        assert await backend.authenticate(_request(session=dict(req.session))) is False
+
+    async def test_no_redis_fails_closed(self, admin_creds, monkeypatch):
+        backend = AdminAuth(secret_key="k")
+        req = _request()
+        assert await backend.login(req) is True
+
+        monkeypatch.setattr("app.redis.redis_client", None)
+
+        assert await backend.authenticate(_request(session=dict(req.session))) is False
+        assert await backend.login(_request()) is False
+
+    async def test_redis_error_fails_closed(self, admin_creds, fake_redis, monkeypatch):
+        backend = AdminAuth(secret_key="k")
+        req = _request()
+        assert await backend.login(req) is True
+
+        monkeypatch.setattr(fake_redis, "get", AsyncMock(side_effect=RedisError("down")))
+        monkeypatch.setattr(fake_redis, "set", AsyncMock(side_effect=RedisError("down")))
+
+        assert await backend.authenticate(_request(session=dict(req.session))) is False
+        assert await backend.login(_request()) is False
+
+
+async def test_admin_session_cookie_lives_8_hours(app_client, admin_creds):
+    """The admin sub-app's own session middleware no longer issues 14-day cookies."""
+    resp = await app_client.post(
+        "/admin/login",
+        data={"username": _ADMIN, "password": _ADMIN_PW},
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        follow_redirects=False,
+    )
+
+    assert resp.status_code == 302
+    cookies = resp.headers.get_list("set-cookie")
+    assert cookies
+    assert all("Max-Age=28800" in c for c in cookies), cookies
+
+
+class TestAdminLoginAttemptLimit:
+    """Admin login counts attempts per client IP, like the user lockout."""
+
+    async def test_sixth_attempt_is_refused_even_with_the_right_password(self, admin_creds):
+        backend = AdminAuth(secret_key="k")
+        for _ in range(5):
+            assert await backend.login(_request(form=_WRONG)) is False
+
+        assert await backend.login(_request()) is False
+
+    async def test_lockout_is_per_ip(self, admin_creds):
+        backend = AdminAuth(secret_key="k")
+        for _ in range(5):
+            assert await backend.login(_request(form=_WRONG, ip="203.0.113.7")) is False
+
+        assert await backend.login(_request(ip="198.51.100.9")) is True
+
+    async def test_success_resets_the_count(self, admin_creds):
+        backend = AdminAuth(secret_key="k")
+        for _ in range(4):
+            assert await backend.login(_request(form=_WRONG)) is False
+        assert await backend.login(_request()) is True
+        for _ in range(4):
+            assert await backend.login(_request(form=_WRONG)) is False
+
+        assert await backend.login(_request()) is True
 
 
 def test_admin_password_loaded_correctly_from_env(monkeypatch):

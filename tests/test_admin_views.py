@@ -133,19 +133,23 @@ class TestUserAdmin:
         assert user.password_hash == "existing-hash"
 
     @pytest.mark.asyncio
-    async def test_on_model_change_edit_new_password_hashes_and_strips(self):
-        """Providing a new password on edit hashes it into password_hash and
-        still strips the virtual 'password' key from data."""
+    async def test_on_model_change_edit_new_password_hashes_and_strips(self, db_session):
+        """Providing a new password on edit hashes it into password_hash, stamps
+        password_changed_at in data (the form re-submits that column) and still
+        strips the virtual 'password' key from data."""
         from app.services.auth_service import verify_password
 
         view = UserAdmin()
         user = User(id=uuid.uuid4(), email="edit@example.com", password_hash="old-hash")
+        db_session.add(user)
+        await db_session.flush()
         data = {"email": "edit@example.com", "password": "new-secret-123"}
 
         await view.on_model_change(data, user, is_created=False, request=None)
 
         assert "password" not in data
         assert verify_password("new-secret-123", user.password_hash)
+        assert data["password_changed_at"] == user.password_changed_at is not None
 
     @pytest.mark.asyncio
     async def test_on_model_change_create_hashes_and_strips_password(self):

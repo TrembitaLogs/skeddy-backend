@@ -18,6 +18,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.models.accept_failure import AcceptFailure
+from app.models.paired_device import PairedDevice
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
 
@@ -152,6 +154,14 @@ def get_dummy_hash() -> str:
     return _DUMMY_HASH
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def epoch_us(dt: datetime) -> int:
+    """Whole microseconds since the epoch, exact (no float rounding)."""
+    return (dt - _EPOCH) // timedelta(microseconds=1)
+
+
 def create_access_token(user_id: UUID) -> str:
     now = datetime.now(UTC)
     payload = {
@@ -159,6 +169,8 @@ def create_access_token(user_id: UUID) -> str:
         "jti": str(uuid.uuid4()),
         "exp": now + timedelta(hours=settings.JWT_ACCESS_TOKEN_EXPIRE_HOURS),
         "iat": now,
+        # iat is whole seconds and cannot order against password_changed_at
+        "iat_us": epoch_us(now),
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -229,14 +241,37 @@ async def get_refresh_token_by_hash(db: AsyncSession, token_hash: str) -> Refres
     return result.scalar_one_or_none()
 
 
-async def delete_refresh_token(db: AsyncSession, token_hash: str) -> None:
-    """Delete a single refresh token by its hash."""
-    await db.execute(delete(RefreshToken).where(RefreshToken.token_hash == token_hash))
-    await db.commit()
+async def lock_user_row(db: AsyncSession, user_id: UUID) -> None:
+    """SELECT ... FOR UPDATE on the user row.
+
+    refresh_tokens takes FOR SHARE on the same row before it rotates, so a
+    revocation holding this lock either waits for an in-flight rotation and
+    then deletes its successor, or finishes first so the rotation finds no row.
+    """
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
+async def set_password(db: AsyncSession, user: User, password_hash: str) -> datetime:
+    """Store a new password hash and delete every credential issued from the old one.
+
+    Ends refresh tokens and the Search device token; access tokens die through
+    password_changed_at. Does NOT commit. Returns the new password_changed_at.
+    """
+    await lock_user_row(db, user.id)
+    # Taken after the lock: a rotation that held FOR SHARE minted its access
+    # token earlier, so the token's iat_us falls before this timestamp.
+    changed_at = datetime.now(UTC)
+    user.password_hash = password_hash
+    user.password_changed_at = changed_at
+    await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+    await db.execute(delete(PairedDevice).where(PairedDevice.user_id == user.id))
+    await db.execute(delete(AcceptFailure).where(AcceptFailure.user_id == user.id))
+    return changed_at
 
 
 async def delete_user_refresh_tokens(db: AsyncSession, user_id: UUID) -> int:
     """Delete all refresh tokens for a user. Returns the number of deleted tokens."""
+    await lock_user_row(db, user_id)
     result = cast(
         CursorResult[tuple[()]],
         await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id)),
@@ -397,31 +432,43 @@ async def refresh_tokens(db: AsyncSession, redis: Redis, old_refresh_token: str)
     except RedisError:
         logger.warning("Redis unavailable during grace period check")
 
-    # Step 2: Validate token in DB
-    token_record = await get_refresh_token_by_hash(db, old_hash)
-    if not token_record:
+    # Step 2: Consume the old token atomically, serialized against revocation.
+    user_id = await db.scalar(
+        select(RefreshToken.user_id).where(RefreshToken.token_hash == old_hash)
+    )
+    if user_id is None:
         raise HTTPException(status_code=401, detail="INVALID_REFRESH_TOKEN")
-    if token_record.expires_at < datetime.now(UTC):
-        await delete_refresh_token(db, old_hash)
+    # FOR SHARE on the user row: a password change or logout holds FOR UPDATE
+    # (lock_user_row), so it either finishes first or waits for this rotation.
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update(read=True))
+    consumed = (
+        await db.execute(
+            delete(RefreshToken)
+            .where(RefreshToken.token_hash == old_hash)
+            .returning(RefreshToken.expires_at)
+        )
+    ).first()
+    if consumed is None:  # revoked or rotated by a concurrent request
+        await db.rollback()
+        raise HTTPException(status_code=401, detail="INVALID_REFRESH_TOKEN")
+    if consumed.expires_at < datetime.now(UTC):
+        await db.commit()
         raise HTTPException(status_code=401, detail="REFRESH_TOKEN_EXPIRED")
 
-    # Extract user_id before delete commits (avoids expired instance after commit)
-    user_id = token_record.user_id
-
-    # Step 3: Generate new token pair
+    # Step 3: Mint and store the successor while holding the lock, so a waiting
+    # password change stamps password_changed_at after this access token's iat_us.
     new_access = create_access_token(user_id)
     new_refresh = create_refresh_token()
-
-    # Step 4: Rotate tokens in DB
-    await delete_refresh_token(db, old_hash)
-    await save_refresh_token(
-        db,
-        user_id,
-        new_refresh,
-        datetime.now(UTC) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS),
+    db.add(
+        RefreshToken(
+            user_id=user_id,
+            token_hash=hash_refresh_token(new_refresh),
+            expires_at=datetime.now(UTC) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS),
+        )
     )
+    await db.commit()
 
-    # Step 5: Cache response with 10s TTL for grace period
+    # Step 4: Cache response with 10s TTL for grace period
     response = {
         "user_id": str(user_id),
         "access_token": new_access,

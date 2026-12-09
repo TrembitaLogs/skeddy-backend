@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from sqladmin import Admin, BaseView, expose
 from starlette.responses import HTMLResponse, JSONResponse
 
-from app.admin.auth import AdminAuth
+from app.admin.auth import ADMIN_SESSION_SECONDS, AdminAuth
 from app.admin.backup import BackupView
 from app.admin.cluster_map import ClusterMapView
 from app.admin.credit_balance import CreditBalanceAdmin
@@ -85,7 +85,13 @@ def setup_admin(app):
     Returns:
         Admin: Configured admin instance
     """
-    authentication_backend = AdminAuth(secret_key=settings.ADMIN_SECRET_KEY)
+    # Same cookie policy as the app SessionMiddleware (sqladmin defaults to 14 days, no Secure).
+    authentication_backend = AdminAuth(
+        secret_key=settings.ADMIN_SECRET_KEY,
+        max_age=ADMIN_SESSION_SECONDS,
+        https_only=settings.ENVIRONMENT != "dev",
+        same_site="lax",
+    )
     admin = Admin(
         app=app,
         engine=engine,

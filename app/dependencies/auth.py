@@ -12,7 +12,7 @@ from app.database import get_db
 from app.dependencies.redis import require_redis
 from app.middleware.request_id import user_id_ctx
 from app.models.user import User
-from app.services.auth_service import decode_access_token, is_token_blacklisted
+from app.services.auth_service import decode_access_token, epoch_us, is_token_blacklisted
 
 logger = logging.getLogger(__name__)
 
@@ -55,15 +55,19 @@ async def get_current_user(
     if not user:
         raise HTTPException(status_code=401, detail="USER_NOT_FOUND")
 
-    # Reject tokens issued before the last password change.
-    # JWT iat is an integer (seconds), so truncate password_changed_at
-    # to whole seconds to avoid false rejections from sub-second drift.
+    # Reject tokens issued before the last password change, compared in
+    # microseconds: whole-second iat cannot order a mint and a change that
+    # happen in the same second.
     if user.password_changed_at is not None:
-        iat = payload.get("iat")
-        if iat is not None:
-            pw_changed_sec = int(user.password_changed_at.timestamp())
-            if iat < pw_changed_sec:
-                raise HTTPException(status_code=401, detail="TOKEN_REVOKED")
+        changed_us = epoch_us(user.password_changed_at)
+        iat_us = payload.get("iat_us")
+        if iat_us is not None:
+            revoked = iat_us < changed_us
+        else:  # token from before iat_us existed: be strict, it expires within 24 h
+            iat = payload.get("iat")
+            revoked = iat is None or iat <= changed_us // 1_000_000
+        if revoked:
+            raise HTTPException(status_code=401, detail="TOKEN_REVOKED")
 
     # Inject user_id into logging context for all downstream log messages
     user_id_ctx.set(str(user.id))
