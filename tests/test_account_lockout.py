@@ -86,7 +86,7 @@ class TestRecordFailedLogin:
     """Tests for record_failed_login function."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("attempts", "ttl"), [(5, 900), (10, 3600)])
+    @pytest.mark.parametrize(("attempts", "ttl"), [(5, 900)])
     async def test_sets_tier_ttl(self, attempts, ttl):
         redis = _make_redis({"login_attempts:user@example.com": str(attempts)})
         await record_failed_login(redis, "user@example.com", attempts)
@@ -299,3 +299,65 @@ class TestReauthLockout:
 
         assert resp.status_code == 401
         assert fake_redis._store.get(_KEY.format(email)) == "1"
+
+
+class TestReleaseOnNonCredentialFailure:
+    """A request that fails for any reason other than a wrong password gives
+    its reserved attempt back, so retries during an outage do not lock the user."""
+
+    @pytest.mark.asyncio
+    async def test_login_db_error_releases_attempt(self, app_client, fake_redis, db_session):
+        fake_redis._store[_KEY.format("outage@example.com")] = "2"
+        db_session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+        with pytest.raises(RuntimeError):
+            await app_client.post(
+                "/api/v1/auth/login", json={"email": "outage@example.com", "password": "x"}
+            )
+        assert fake_redis._store[_KEY.format("outage@example.com")] == "2"
+
+    @pytest.mark.asyncio
+    async def test_login_db_error_on_first_attempt_leaves_no_counter(
+        self, app_client, fake_redis, db_session
+    ):
+        db_session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+        with pytest.raises(RuntimeError):
+            await app_client.post(
+                "/api/v1/auth/login", json={"email": "outage1@example.com", "password": "x"}
+            )
+        assert _KEY.format("outage1@example.com") not in fake_redis._store
+
+    @pytest.mark.asyncio
+    async def test_search_login_non_credential_error_releases_attempt(
+        self, app_client, fake_redis, monkeypatch
+    ):
+        fake_redis._store[_KEY.format("outage2@example.com")] = "3"
+        monkeypatch.setattr(
+            "app.routers.auth.search_login", AsyncMock(side_effect=RuntimeError("db down"))
+        )
+        with pytest.raises(RuntimeError):
+            await app_client.post(
+                "/api/v1/auth/search-login",
+                json={
+                    "email": "outage2@example.com",
+                    "password": "x",
+                    "device_id": "outage-dev",
+                    "timezone": "UTC",
+                },
+            )
+        assert fake_redis._store[_KEY.format("outage2@example.com")] == "3"
+
+
+class TestReauthSuccessClearsCounter:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("route", _REAUTH_ROUTES)
+    async def test_correct_password_clears_counter(self, app_client, fake_redis, route):
+        email = f"clear-{route}@example.com"
+        reg = await app_client.post(
+            "/api/v1/auth/register", json={"email": email, "password": _PW}
+        )
+        fake_redis._store[_KEY.format(email)] = "3"
+
+        resp = await _reauth(app_client, route, reg.json()["access_token"], _PW)
+
+        assert resp.status_code == 200
+        assert _KEY.format(email) not in fake_redis._store

@@ -55,6 +55,7 @@ from app.services.auth_service import (
     hash_refresh_token,
     record_failed_login,
     refresh_tokens,
+    release_login_attempt,
     reserve_login_attempt,
     save_refresh_token,
     store_reset_code,
@@ -187,7 +188,11 @@ async def login(
     attempts = await reserve_login_attempt(redis, body.email)
 
     # Find user by email
-    result = await db.execute(select(User).where(User.email == body.email))
+    try:
+        result = await db.execute(select(User).where(User.email == body.email))
+    except Exception:
+        await release_login_attempt(redis, body.email, attempts)
+        raise
     user = result.scalar_one_or_none()
 
     # Always run bcrypt verify to prevent timing-based email enumeration
@@ -707,10 +712,15 @@ async def search_login_endpoint(
     except HTTPException as exc:
         if exc.detail == "INVALID_CREDENTIALS":
             await record_failed_login(redis, body.email, attempts)
+        else:
+            await release_login_attempt(redis, body.email, attempts)
         logger.warning(
             "Search login failed",
             extra={"email": body.email, "ip": client_ip, "user_agent": user_agent},
         )
+        raise
+    except Exception:
+        await release_login_attempt(redis, body.email, attempts)
         raise
     await clear_login_attempts(redis, body.email)
     logger.info(

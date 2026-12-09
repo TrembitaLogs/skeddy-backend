@@ -74,7 +74,9 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           echo "${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}" >> ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
+          # Files the sync replaces are kept under ~/skeddy-backend/.rsync-backup/<UTC time>.
           rsync -avz --relative -e "ssh -i ~/.ssh/deploy_key" \
+            --backup --backup-dir=".rsync-backup/$(date -u +%Y%m%dT%H%M%SZ)" \
             docker-compose.yml docker-compose.prod.yml scripts/ \
             loki/ promtail/ alertmanager/ alert-bridge/ grafana/provisioning/ \
             ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:~/skeddy-backend/

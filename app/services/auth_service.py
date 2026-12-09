@@ -34,11 +34,9 @@ _BCRYPT_MAX_BYTES = 72
 # --- Account lockout Redis key schema ---
 # login_attempts:{email} → string counter
 _LOGIN_ATTEMPTS_PREFIX = "login_attempts:"
-_LOCKOUT_THRESHOLDS = [
-    (5, 900),  # 5 failed attempts → 15 min lockout
-    (10, 3600),  # 10 failed attempts → 1 hour lockout
-]
-_LOCKOUT_COUNTER_TTL = 3600  # Counter expires after 1 hour of no activity
+_LOCKOUT_THRESHOLD = 5  # failed attempts before the account locks
+_LOCKOUT_SECONDS = 900  # 15 min lockout
+_LOCKOUT_COUNTER_TTL = 3600  # counting window, from the first attempt
 
 
 async def reserve_login_attempt(redis: Redis, email: str) -> int | None:
@@ -58,30 +56,39 @@ async def reserve_login_attempt(redis: Redis, email: str) -> int | None:
         logger.warning("Redis unavailable for lockout check, allowing login")
         return None
 
-    if attempts > _LOCKOUT_THRESHOLDS[0][0]:
+    if attempts > _LOCKOUT_THRESHOLD:
         raise HTTPException(status_code=429, detail="ACCOUNT_LOCKED")
     return attempts
 
 
 async def record_failed_login(redis: Redis, email: str, attempts: int | None) -> None:
-    """Start the lockout tier reached by a failed attempt that was already reserved.
+    """Start the lockout when a reserved attempt that failed reached the threshold.
 
-    Failures below the first threshold leave the TTL alone: the counter TTL is
-    set at reservation, and a slow earlier failure must not overwrite a lockout
-    TTL that a later attempt already started.
+    Failures below the threshold leave the TTL alone: the counter TTL is set at
+    reservation, and a slow earlier failure must not overwrite a lockout TTL
+    that a later attempt already started.
+    """
+    if attempts is None or attempts < _LOCKOUT_THRESHOLD:
+        return
+    try:
+        await redis.expire(f"{_LOGIN_ATTEMPTS_PREFIX}{email}", _LOCKOUT_SECONDS)
+    except RedisError:
+        logger.warning("Redis unavailable for login attempt tracking")
+
+
+async def release_login_attempt(redis: Redis, email: str, attempts: int | None) -> None:
+    """Give back a reserved attempt whose request failed before a password verdict.
+
+    Keeps retries during a database outage from locking the account.
     """
     if attempts is None:
         return
-    lockout_ttl = None
-    for threshold, ttl in _LOCKOUT_THRESHOLDS:
-        if attempts >= threshold:
-            lockout_ttl = ttl
-    if lockout_ttl is None:
-        return
+    key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
     try:
-        await redis.expire(f"{_LOGIN_ATTEMPTS_PREFIX}{email}", lockout_ttl)
+        if await redis.decr(key) <= 0:
+            await redis.delete(key)
     except RedisError:
-        logger.warning("Redis unavailable for login attempt tracking")
+        logger.warning("Redis unavailable for releasing a login attempt")
 
 
 async def clear_login_attempts(redis: Redis, email: str) -> None:

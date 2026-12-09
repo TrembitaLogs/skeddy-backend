@@ -149,6 +149,11 @@ async def fake_redis():
         store[key] = str(current + 1)
         return current + 1
 
+    async def mock_decr(key):
+        current = int(store.get(key, "0"))
+        store[key] = str(current - 1)
+        return current - 1
+
     async def mock_expire(key, ttl, **_kwargs):
         # TTL is ignored in the fake store, but key must exist
         return 1 if key in store else 0
@@ -162,6 +167,7 @@ async def fake_redis():
     redis.ttl = AsyncMock(side_effect=mock_ttl)
     redis.mget = AsyncMock(side_effect=mock_mget)
     redis.incr = AsyncMock(side_effect=mock_incr)
+    redis.decr = AsyncMock(side_effect=mock_decr)
     redis.expire = AsyncMock(side_effect=mock_expire)
     redis.ping = AsyncMock(return_value=True)
     redis._store = store
