@@ -149,7 +149,7 @@ async def fake_redis():
         store[key] = str(current + 1)
         return current + 1
 
-    async def mock_expire(key, ttl):
+    async def mock_expire(key, ttl, **_kwargs):
         # TTL is ignored in the fake store, but key must exist
         return 1 if key in store else 0
 

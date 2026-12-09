@@ -43,7 +43,6 @@ from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.schemas.pairing import SearchLoginRequest, SearchLoginResponse
 from app.services.auth_service import (
     blacklist_access_token,
-    check_account_lockout,
     clear_login_attempts,
     create_access_token,
     create_refresh_token,
@@ -56,10 +55,12 @@ from app.services.auth_service import (
     hash_refresh_token,
     record_failed_login,
     refresh_tokens,
+    reserve_login_attempt,
     save_refresh_token,
     store_reset_code,
     store_verify_code,
     verify_password,
+    verify_reauth_password,
     verify_reset_code,
     verify_verify_code,
 )
@@ -73,6 +74,7 @@ from app.services.email_service import (
 )
 from app.services.fcm_service import clear_fcm_token
 from app.services.pairing_service import search_login
+from app.services.ping_service import validate_timezone
 from app.utils.codes import generate_six_digit_code
 
 logger = logging.getLogger(__name__)
@@ -181,8 +183,8 @@ async def login(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
 ):
-    # Check account lockout before processing credentials
-    await check_account_lockout(redis, body.email)
+    # Count the attempt before checking credentials (429 when locked)
+    attempts = await reserve_login_attempt(redis, body.email)
 
     # Find user by email
     result = await db.execute(select(User).where(User.email == body.email))
@@ -195,7 +197,7 @@ async def login(
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
     if not user or not password_valid:
-        await record_failed_login(redis, body.email)
+        await record_failed_login(redis, body.email, attempts)
         logger.warning(
             "Login failed: invalid credentials",
             extra={"email": body.email, "ip": client_ip, "user_agent": user_agent},
@@ -382,7 +384,7 @@ async def verify_email(
             401: [*BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
             409: ["EMAIL_ALREADY_EXISTS"],
             422: ["VALIDATION_ERROR"],
-            429: ["RATE_LIMIT_EXCEEDED"],
+            429: ["RATE_LIMIT_EXCEEDED", "ACCOUNT_LOCKED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
         }
@@ -401,8 +403,7 @@ async def change_email(
 
     The email is only updated after the code is confirmed via POST /auth/verify-email.
     """
-    # Verify password
-    if not verify_password(body.password, current_user.password_hash):
+    if not await verify_reauth_password(redis, current_user, body.password):
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 
     # Check if new email is the same as current
@@ -473,7 +474,7 @@ async def resend_verification(
         {
             401: [*BEARER_TOKEN_ERRORS, "INVALID_CURRENT_PASSWORD"],
             422: ["VALIDATION_ERROR"],
-            429: ["RATE_LIMIT_EXCEEDED"],
+            429: ["RATE_LIMIT_EXCEEDED", "ACCOUNT_LOCKED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
         }
@@ -486,8 +487,9 @@ async def change_password(
     body: ChangePasswordRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
 ):
-    if not verify_password(body.current_password, current_user.password_hash):
+    if not await verify_reauth_password(redis, current_user, body.current_password):
         raise HTTPException(status_code=401, detail="INVALID_CURRENT_PASSWORD")
 
     current_user.password_hash = hash_password(body.new_password)
@@ -534,7 +536,7 @@ async def logout(
         {
             401: [*BEARER_TOKEN_ERRORS, "INVALID_CREDENTIALS"],
             422: ["VALIDATION_ERROR"],
-            429: ["RATE_LIMIT_EXCEEDED"],
+            429: ["RATE_LIMIT_EXCEEDED", "ACCOUNT_LOCKED"],
             500: ["INTERNAL_ERROR"],
             503: ["SERVICE_UNAVAILABLE"],
         }
@@ -550,7 +552,7 @@ async def delete_account(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(require_redis),
 ):
-    if not verify_password(body.password, current_user.password_hash):
+    if not await verify_reauth_password(redis, current_user, body.password):
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 
     # Blacklist the current access token so it cannot be reused after deletion
@@ -686,8 +688,10 @@ async def search_login_endpoint(
     On success, returns a long-lived device_token for subsequent device auth.
     Logging in on a new device replaces the old one (old device gets 401 on next ping).
     """
+    # A malformed timezone is not a password attempt: reject it before counting.
+    validate_timezone(body.timezone)
     # Shares the /login failed-attempt counter, so neither endpoint bypasses the lockout.
-    await check_account_lockout(redis, body.email)
+    attempts = await reserve_login_attempt(redis, body.email)
 
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
@@ -702,7 +706,7 @@ async def search_login_endpoint(
         )
     except HTTPException as exc:
         if exc.detail == "INVALID_CREDENTIALS":
-            await record_failed_login(redis, body.email)
+            await record_failed_login(redis, body.email, attempts)
         logger.warning(
             "Search login failed",
             extra={"email": body.email, "ip": client_ip, "user_agent": user_agent},
