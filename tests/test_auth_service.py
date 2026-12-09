@@ -14,7 +14,6 @@ from app.services.auth_service import (
     create_access_token,
     create_refresh_token,
     decode_access_token,
-    delete_refresh_token,
     delete_user_refresh_tokens,
     get_refresh_token_by_hash,
     hash_password,
@@ -191,22 +190,6 @@ async def test_get_refresh_token_by_hash_found(db_session):
 async def test_get_refresh_token_by_hash_not_found(db_session):
     result = await get_refresh_token_by_hash(db_session, "a" * 64)
     assert result is None
-
-
-async def test_delete_refresh_token_removes_record(db_session):
-    user = User(email="test@example.com", password_hash="fakehash")
-    db_session.add(user)
-    await db_session.flush()
-
-    token = "delete-me-token"
-    expires_at = datetime.now(UTC) + timedelta(days=30)
-    await save_refresh_token(db_session, user.id, token, expires_at)
-
-    token_hash = hash_refresh_token(token)
-    await delete_refresh_token(db_session, token_hash)
-
-    record = await get_refresh_token_by_hash(db_session, token_hash)
-    assert record is None
 
 
 async def test_delete_user_refresh_tokens_removes_all(db_session):

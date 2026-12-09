@@ -95,18 +95,25 @@ verification, and `POST /search/start` still requires a verified email.
 POST /api/v1/auth/login
 Body: { "email": "...", "password": "..." }
 
-1. check_account_lockout(redis, email)   — raises 429 if locked
+1. reserve_login_attempt(redis, email)   — counts the attempt; 429 if locked
 2. SELECT user WHERE email = ?
 3. verify_password(provided, user.password_hash OR _DUMMY_HASH)
    — always runs bcrypt regardless of whether user was found
-4. If user missing OR password wrong:
-     record_failed_login(redis, email)
+4. lock_password_if_current(db, user.id, verified_hash)
+   — SELECT ... FOR SHARE on the user row; false if the hash changed during bcrypt
+5. If user missing OR password wrong OR hash changed:
+     record_failed_login(redis, email, attempts)
      → 401 INVALID_CREDENTIALS
-5. clear_login_attempts(redis, email)
-6. create_access_token(user.id)  +  create_refresh_token()
-7. save_refresh_token(db, ...)
-8. → 200 { user_id, access_token, refresh_token }
+6. clear_login_attempts(redis, email)
+7. create_access_token(user.id)  +  create_refresh_token()
+8. save_refresh_token(db, ...)   — commits, releasing the row lock
+9. → 200 { user_id, access_token, refresh_token }
 ```
+
+**Login vs. password change**: the row lock from step 4 is held until the
+token commits. A password change that committed during bcrypt is caught by the
+hash comparison; one that starts later waits for the lock and then deletes the
+new token. `POST /search-login` does the same before it creates the device row.
 
 **Anti-enumeration**: a `_DUMMY_HASH` is pre-computed at module load time.
 When the email is not found, `verify_password` runs against `_DUMMY_HASH`
@@ -114,8 +121,7 @@ instead of short-circuiting, so response time is indistinguishable from a
 real password mismatch.
 
 **Account lockout** (see also [Account Lockout](#account-lockout) section below):
-thresholds are `[(5, 900), (10, 3600)]` — 5 failures trigger a 15-minute lock,
-10 failures trigger a 1-hour lock. Successful login clears the counter.
+5 failures trigger a 15-minute lock. Successful login clears the counter.
 
 **Token pair**: the access token is a signed JWT; the refresh token is a
 `secrets.token_urlsafe(32)` opaque string, stored as a SHA-256 hash in the
@@ -132,18 +138,25 @@ Body: { "refresh_token": "<opaque>" }
 1. Compute SHA-256(old_refresh_token) → old_hash
 2. Check Redis grace cache: refresh_grace:{old_hash}
    — If found, return cached response immediately (handles concurrent retries)
-3. SELECT refresh_tokens WHERE token_hash = old_hash
+3. SELECT user_id FROM refresh_tokens WHERE token_hash = old_hash
    — 401 INVALID_REFRESH_TOKEN if not found
+4. SELECT users ... FOR SHARE (the token's user row)
+5. DELETE FROM refresh_tokens WHERE token_hash = old_hash RETURNING expires_at
+   — 401 INVALID_REFRESH_TOKEN if no row came back (revoked or already rotated)
    — 401 REFRESH_TOKEN_EXPIRED if expires_at < now
-4. Delete old token from DB
-5. Generate new access_token + refresh_token
-6. INSERT new refresh_token into DB
+6. Generate new access_token + refresh_token, INSERT the new refresh_token, COMMIT
 7. Cache response in Redis for 10 s (key: refresh_grace:{old_hash})
 8. → 200 { user_id, access_token, refresh_token }
 ```
 
-**Refresh token rotation**: the old token is deleted before the new one is
-issued. Each token can be used exactly once.
+**Refresh token rotation**: the old token is consumed by one atomic
+`DELETE ... RETURNING`, so each token can be used exactly once.
+
+**Rotation vs. revocation**: password change, password reset and logout take
+`SELECT ... FOR UPDATE` on the same user row (`lock_user_row`). A revocation
+either commits first, so step 5 finds no row, or waits for the rotation to
+commit and then deletes its successor. The access token is minted under the
+lock, so a password change that waited stamps `password_changed_at` after it.
 
 **10-second grace window**: concurrent requests using the same refresh token
 (e.g., from multiple tabs) will receive the cached response from Redis during
@@ -165,7 +178,7 @@ POST /api/v1/auth/logout
 Headers: Authorization: Bearer <access_token>
 
 1. Authenticate via get_current_user dependency
-2. delete_user_refresh_tokens(db, user.id) — removes all sessions
+2. delete_user_refresh_tokens(db, user.id) — FOR UPDATE on the user row, then removes all sessions
 3. blacklist_access_token(redis, access_token)
    — extracts jti and exp, writes blacklist:{jti} → "1" with TTL = remaining lifetime
 4. → 200 { "ok": true }
@@ -199,12 +212,11 @@ Rate limit: 10/min
 
 1. verify_reset_code(redis, email, code)   — 401 on failure
 2. SELECT user WHERE email = ?
-3. Update password_hash (bcrypt, cost 12) + password_changed_at = now()
+3. set_password(db, user, hash_password(new_password)) — see Change Password
 4. COMMIT
-5. delete_user_refresh_tokens(db, user.id) — force re-login on all devices
-6. delete_reset_code(redis, email)
-7. clear_login_attempts(redis, email) — lift failed-login lockout
-8. → 200 { "ok": true }
+5. delete_reset_code(redis, email)
+6. clear_login_attempts(redis, email) — lift failed-login lockout
+7. → 200 { "ok": true }
 ```
 
 **Code storage**: `reset_code:{email}` → JSON `{"code_hash": "<sha256>", "attempts": 0}`.
@@ -232,16 +244,24 @@ Body: { "current_password": "...", "new_password": "..." }
 Rate limit: 10/min
 
 1. Authenticate via get_current_user
-2. verify_password(current_password, user.password_hash) — 401 on failure
-3. user.password_hash = hash_password(new_password)
-4. user.password_changed_at = datetime.now(UTC)
-5. COMMIT
-6. delete_user_refresh_tokens(db, user.id) — invalidates all refresh tokens
-7. → 200 { "ok": true }
+2. verify_reauth_password(redis, user, current_password) — 401 on failure, 429 if locked
+3. set_password(db, user, hash_password(new_password))
+4. COMMIT
+5. → 200 { "ok": true }
 ```
 
-Setting `password_changed_at` causes all existing access tokens to be rejected
-on next use (see [Token Verification](#token-verification)).
+`set_password` is shared by change-password, reset-password and the admin
+User edit form. In one transaction it:
+
+1. takes `SELECT ... FOR UPDATE` on the user row (`lock_user_row`);
+2. sets `password_hash` and `password_changed_at = now()` (taken after the lock);
+3. deletes the user's refresh tokens, Search `paired_devices` row and
+   `accept_failures`.
+
+The caller commits. The Search App then gets `401 INVALID_DEVICE_TOKEN` and
+must run `POST /search-login` again. The new `password_changed_at` rejects
+every older access token on next use (see [Token Verification](#token-verification)).
+The admin form does not expose `password_changed_at`: only `set_password` writes it.
 
 ---
 
@@ -288,9 +308,9 @@ Authorization: Bearer <access_token>
 4. SELECT users WHERE id = sub
    — 401 USER_NOT_FOUND if user was deleted
 
-5. If user.password_changed_at IS NOT NULL:
-     if token.iat (seconds) < int(user.password_changed_at.timestamp())
-       → 401 TOKEN_REVOKED
+5. If user.password_changed_at IS NOT NULL (compared in microseconds):
+     if token has iat_us: iat_us < password_changed_at        → 401 TOKEN_REVOKED
+     else (token from before iat_us): iat <= change second    → 401 TOKEN_REVOKED
 
 6. Return User object; inject user_id into request logging context
 ```
@@ -309,6 +329,7 @@ Access tokens are HS256-signed JWTs produced by `create_access_token`:
   "sub": "<user_id as string UUID>",
   "jti": "<uuid4 string>",
   "iat": 1234567890,
+  "iat_us": 1234567890123456,
   "exp": 1234567890
 }
 ```
@@ -317,7 +338,8 @@ Access tokens are HS256-signed JWTs produced by `create_access_token`:
 |-------|--------------------------------|----------------------------------------------------|
 | `sub` | User UUID as string            | Used to look up the `User` row                     |
 | `jti` | UUID v4                        | Unique per token; used for blacklist / revocation  |
-| `iat` | Unix timestamp (seconds, UTC)  | Compared against `password_changed_at`             |
+| `iat` | Unix timestamp (seconds, UTC)  | Fallback check for tokens without `iat_us`         |
+| `iat_us` | Unix time in microseconds   | Compared against `password_changed_at`; whole-second `iat` cannot order a mint and a change in the same second |
 | `exp` | Unix timestamp (seconds, UTC)  | `iat + JWT_ACCESS_TOKEN_EXPIRE_HOURS * 3600` (24 h)|
 
 Configuration:
@@ -332,29 +354,26 @@ strings. Only their SHA-256 hash is stored in the database.
 
 ## Account Lockout
 
-| Threshold  | TTL on counter key  | Effect                         |
-|------------|---------------------|--------------------------------|
-| 5 failures | 900 s (15 min)      | Account locked for 15 minutes  |
-| 10 failures| 3600 s (1 hour)     | Account locked for 1 hour      |
+5 failed password attempts lock the account for 15 minutes (`429 ACCOUNT_LOCKED`).
 
 Redis key: `login_attempts:{email}` → string counter.
 
-The counter is shared by `POST /login` and `POST /search-login`: both check the
-lockout first, count wrong passwords, and clear the counter on success, so
-neither endpoint can be used to bypass the other's lockout.
+The counter is shared by `POST /login`, `POST /search-login` and the password
+re-checks in change-password, change-email and `DELETE /account`.
 
-Counter TTL baseline (`_LOCKOUT_COUNTER_TTL`): 3600 s (1 hour of no activity).
-On each failure the counter is incremented and the TTL is reset to the longest
-matching threshold (or baseline). The higher-threshold TTL overrides the lower
-once crossed. Successful login or a successful password reset deletes the key
-immediately.
+- `reserve_login_attempt` increments the counter before bcrypt runs, so
+  parallel guesses cannot pass the threshold; past 5 it returns 429 without
+  touching bcrypt. Every reservation sets a 3600 s TTL with `EXPIRE NX`.
+- `record_failed_login` sets the 900 s lockout TTL when the 5th failure lands.
+- `release_login_attempt` gives the slot back when a request fails before a
+  password verdict.
+- A successful password check or a successful password reset deletes the key.
 
-When Redis is unavailable, `check_account_lockout` logs a warning and allows
-the login attempt to proceed (fail-open for availability). Failed-login
-recording is also skipped silently when Redis is unavailable.
+When Redis is unavailable, login proceeds without the counter (fail-open for
+availability).
 
-The lockout check happens before credential verification, so a locked account
-receives `429 ACCOUNT_LOCKED` without the server touching bcrypt.
+The admin login uses the same counter under `login_attempts:admin:{client_ip}`
+(see [Admin Authentication](#admin-authentication)).
 
 ---
 
@@ -396,7 +415,9 @@ slowapi via the `response: Response` parameter present in every handler.
 
 | Key pattern                   | Value                              | TTL                                   |
 |-------------------------------|------------------------------------|---------------------------------------|
-| `login_attempts:{email}`      | Integer counter (string)           | 900 s / 3600 s / 3600 s baseline      |
+| `login_attempts:{email}`      | Integer counter (string)           | 3600 s; 900 s once locked             |
+| `login_attempts:admin:{ip}`   | Admin login counter                | Same as above                         |
+| `admin_session:{sid}`         | SHA-256 of `ADMIN_PASSWORD` hash   | 8 h                                   |
 | `blacklist:{jti}`             | `"1"`                              | Remaining token lifetime              |
 | `verify_code:{user_id}`       | JSON `{code_hash, attempts, ...}`  | `VERIFY_CODE_TTL` = 1800 s            |
 | `verify_code:{user_id}:attempts` | Integer attempt counter (atomic `INCR`) | Same as its code              |
@@ -418,13 +439,21 @@ The admin panel (`/admin/`) uses a separate authentication path implemented in
 - **IP allowlist**: `ADMIN_ALLOWED_IPS` is a comma-separated list of CIDR
   ranges. Requests from IPs outside the allowlist are denied before credentials
   are checked. If `ADMIN_ALLOWED_IPS` is empty, all IPs are permitted.
-- **Session**: Starlette `SessionMiddleware` with `ADMIN_SECRET_KEY` (≥ 32
-  characters in production). Session cookie lifetime is `max_age = 8 hours`.
-  On successful login the session is cleared and re-populated
-  (`request.session.update({"admin_authenticated": True})`) to prevent session
-  fixation.
-- **Logout**: clears the session entirely.
+- **Attempt limit**: `reserve_login_attempt` under `admin:{client_ip}`:
+  5 failures from one IP block it for 15 minutes. Per IP, not per username,
+  so nobody can lock the operator out. Needs uvicorn to trust the reverse
+  proxy (`FORWARDED_ALLOW_IPS`), otherwise every request carries the proxy's
+  address and the limit becomes one global bucket.
+- **Session**: the signed cookie (`ADMIN_SECRET_KEY`, ≥ 32 characters in
+  production; `max_age = 8 hours`, `https_only` outside dev, `same_site=lax`)
+  carries only a random `sid`. The session itself is
+  `admin_session:{sid}` in Redis for 8 hours, holding a fingerprint of
+  `ADMIN_PASSWORD`. Login clears and re-populates the cookie session to prevent
+  session fixation.
+- **Logout**: deletes `admin_session:{sid}` and clears the cookie session.
 - **Per-request check**: every admin request calls `authenticate`, which
-  re-checks both IP allowlist and `session["admin_authenticated"]`.
+  re-checks the IP allowlist and requires the Redis session to exist and match
+  the current `ADMIN_PASSWORD`. Rotating `ADMIN_PASSWORD` ends every session.
+  Without Redis it fails closed.
 
 For further detail on the admin panel itself see `docs/DESIGN.md`.

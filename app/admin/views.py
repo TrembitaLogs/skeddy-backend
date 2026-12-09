@@ -10,6 +10,7 @@ from markupsafe import Markup
 from pydantic import BaseModel
 from redis.exceptions import RedisError
 from sqladmin import ModelView
+from sqlalchemy.ext.asyncio import async_object_session
 from starlette.requests import Request
 from wtforms import Form, PasswordField, TextAreaField
 
@@ -150,6 +151,9 @@ class UserAdmin(ModelView, model=User):
     # Exclude sensitive/complex fields from edit form
     form_excluded_columns: ClassVar = [
         User.password_hash,
+        # Set only by set_password: a form round-trip has second precision and
+        # would move the revocation point back.
+        User.password_changed_at,
         User.fcm_token,
         User.refresh_tokens,
         User.paired_device,
@@ -184,7 +188,7 @@ class UserAdmin(ModelView, model=User):
         ``mapper.columns.get("password")`` -> ``None`` and crash on
         ``column.nullable`` (AttributeError) when the field is submitted blank.
         """
-        from app.services.auth_service import hash_password
+        from app.services.auth_service import hash_password, set_password
 
         password = data.pop("password", None)
         if is_created:
@@ -192,7 +196,11 @@ class UserAdmin(ModelView, model=User):
                 raise ValueError("Password is required when creating a user.")
             model.password_hash = hash_password(password)
         elif password:
-            model.password_hash = hash_password(password)
+            session = async_object_session(model)
+            if session is None:
+                raise ValueError("User is not attached to a session.")
+            # Same revocation as the user-facing doors, in sqladmin's transaction.
+            await set_password(session, model, hash_password(password))
 
         action = "created" if is_created else "updated"
         audit_logger.info(

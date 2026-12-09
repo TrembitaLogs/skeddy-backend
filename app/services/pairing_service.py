@@ -12,7 +12,11 @@ from app.config import settings
 from app.models.accept_failure import AcceptFailure
 from app.models.paired_device import PairedDevice
 from app.models.user import User
-from app.services.auth_service import get_dummy_hash, verify_password
+from app.services.auth_service import (
+    get_dummy_hash,
+    lock_password_if_current,
+    verify_password,
+)
 from app.services.ping_service import validate_timezone
 
 logger = logging.getLogger(__name__)
@@ -102,6 +106,9 @@ async def search_login(
 
     # Always run bcrypt verify to prevent timing-based email enumeration
     password_valid = verify_password(password, user.password_hash if user else get_dummy_hash())
+    if user and password_valid:
+        # Holds FOR SHARE until the device row commits (see lock_password_if_current).
+        password_valid = await lock_password_if_current(db, user.id, user.password_hash)
     if not user or not password_valid:
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 

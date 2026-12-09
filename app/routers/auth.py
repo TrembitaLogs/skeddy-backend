@@ -53,11 +53,13 @@ from app.services.auth_service import (
     get_user_by_phone,
     hash_password,
     hash_refresh_token,
+    lock_password_if_current,
     record_failed_login,
     refresh_tokens,
     release_login_attempt,
     reserve_login_attempt,
     save_refresh_token,
+    set_password,
     store_reset_code,
     store_verify_code,
     verify_password,
@@ -199,6 +201,8 @@ async def login(
     password_valid = verify_password(
         body.password, user.password_hash if user else get_dummy_hash()
     )
+    if user and password_valid:
+        password_valid = await lock_password_if_current(db, user.id, user.password_hash)
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
     if not user or not password_valid:
@@ -497,10 +501,8 @@ async def change_password(
     if not await verify_reauth_password(redis, current_user, body.current_password):
         raise HTTPException(status_code=401, detail="INVALID_CURRENT_PASSWORD")
 
-    current_user.password_hash = hash_password(body.new_password)
-    current_user.password_changed_at = datetime.now(UTC)
+    await set_password(db, current_user, hash_password(body.new_password))
     await db.commit()
-    await delete_user_refresh_tokens(db, current_user.id)
     return OkResponse()
 
 
@@ -650,12 +652,9 @@ async def reset_password(
         await delete_reset_code(redis, body.email)
         raise HTTPException(status_code=401, detail="INVALID_RESET_CODE")
 
-    user.password_hash = hash_password(body.new_password)
-    user.password_changed_at = datetime.now(UTC)
+    # Ends refresh tokens and the Search device token: re-login everywhere.
+    await set_password(db, user, hash_password(body.new_password))
     await db.commit()
-
-    # Invalidate all refresh tokens (force re-login on all devices)
-    await delete_user_refresh_tokens(db, user.id)
 
     # Delete used reset code from Redis
     await delete_reset_code(redis, body.email)
