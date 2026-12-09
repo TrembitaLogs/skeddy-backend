@@ -3,12 +3,13 @@
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from redis.exceptions import RedisError
 
 from app.services.auth_service import (
-    check_account_lockout,
     clear_login_attempts,
     record_failed_login,
+    reserve_login_attempt,
 )
 
 
@@ -25,7 +26,7 @@ def _make_redis(store: dict[str, str] | None = None):
         store[key] = str(current + 1)
         return current + 1
 
-    async def mock_expire(key, ttl):
+    async def mock_expire(key, ttl, **_kwargs):
         return 1 if key in store else 0
 
     async def mock_ttl(key):
@@ -45,85 +46,79 @@ def _make_redis(store: dict[str, str] | None = None):
     return redis
 
 
-class TestCheckAccountLockout:
-    """Tests for check_account_lockout function."""
+class TestReserveLoginAttempt:
+    """Tests for reserve_login_attempt function."""
 
     @pytest.mark.asyncio
-    async def test_no_lockout_when_no_attempts(self):
-        """No exception when email has no failed attempts."""
+    async def test_first_attempt_is_counted_and_allowed(self):
         redis = _make_redis()
-        await check_account_lockout(redis, "user@example.com")
+        assert await reserve_login_attempt(redis, "user@example.com") == 1
+        assert redis._store["login_attempts:user@example.com"] == "1"
 
     @pytest.mark.asyncio
-    async def test_no_lockout_below_threshold(self):
-        """No exception when attempts below first threshold (5)."""
+    async def test_fifth_attempt_is_allowed(self):
         redis = _make_redis({"login_attempts:user@example.com": "4"})
-        await check_account_lockout(redis, "user@example.com")
+        assert await reserve_login_attempt(redis, "user@example.com") == 5
 
     @pytest.mark.asyncio
-    async def test_lockout_at_first_threshold(self):
-        """HTTPException(429) raised at 5 failed attempts."""
+    async def test_attempt_after_five_is_locked(self):
         redis = _make_redis({"login_attempts:user@example.com": "5"})
-        from fastapi import HTTPException
-
         with pytest.raises(HTTPException) as exc_info:
-            await check_account_lockout(redis, "user@example.com")
+            await reserve_login_attempt(redis, "user@example.com")
         assert exc_info.value.status_code == 429
         assert exc_info.value.detail == "ACCOUNT_LOCKED"
 
     @pytest.mark.asyncio
-    async def test_lockout_at_second_threshold(self):
-        """HTTPException(429) raised at 10 failed attempts."""
-        redis = _make_redis({"login_attempts:user@example.com": "10"})
-        from fastapi import HTTPException
-
-        with pytest.raises(HTTPException) as exc_info:
-            await check_account_lockout(redis, "user@example.com")
-        assert exc_info.value.status_code == 429
-
-    @pytest.mark.asyncio
-    async def test_no_lockout_when_ttl_expired(self):
-        """No lockout when key exists but TTL is expired (ttl <= 0)."""
-        store = {"login_attempts:user@example.com": "5"}
-
-        async def mock_ttl(key):
-            return -1  # TTL expired
-
-        redis = _make_redis(store)
-        redis.ttl = AsyncMock(side_effect=mock_ttl)
-        await check_account_lockout(redis, "user@example.com")
+    async def test_sets_counter_ttl_without_extending_a_lockout(self):
+        redis = _make_redis()
+        await reserve_login_attempt(redis, "user@example.com")
+        redis.expire.assert_called_once_with("login_attempts:user@example.com", 3600, nx=True)
 
     @pytest.mark.asyncio
     async def test_graceful_on_redis_failure(self):
-        """Allows login when Redis is unavailable."""
+        """Allows the attempt when Redis is unavailable."""
         redis = AsyncMock()
-        redis.get = AsyncMock(side_effect=RedisError("connection lost"))
-        await check_account_lockout(redis, "user@example.com")
+        redis.incr = AsyncMock(side_effect=RedisError("connection lost"))
+        assert await reserve_login_attempt(redis, "user@example.com") is None
 
 
 class TestRecordFailedLogin:
     """Tests for record_failed_login function."""
 
     @pytest.mark.asyncio
-    async def test_increments_counter(self):
-        """Failed login increments the Redis counter."""
-        redis = _make_redis()
-        await record_failed_login(redis, "user@example.com")
-        assert redis._store["login_attempts:user@example.com"] == "1"
+    @pytest.mark.parametrize(("attempts", "ttl"), [(5, 900)])
+    async def test_sets_tier_ttl(self, attempts, ttl):
+        redis = _make_redis({"login_attempts:user@example.com": str(attempts)})
+        await record_failed_login(redis, "user@example.com", attempts)
+        redis.expire.assert_called_once_with("login_attempts:user@example.com", ttl)
 
     @pytest.mark.asyncio
-    async def test_sets_expire_on_counter(self):
-        """Expire is called after incrementing."""
+    @pytest.mark.parametrize("attempts", [1, 4])
+    async def test_below_threshold_keeps_ttl(self, attempts):
+        """A slow earlier failure must not reset a lockout that a later one started."""
+        redis = _make_redis({"login_attempts:user@example.com": "5"})
+        await record_failed_login(redis, "user@example.com", attempts)
+        redis.expire.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_does_not_increment(self):
+        """The attempt was already counted by reserve_login_attempt."""
+        redis = _make_redis({"login_attempts:user@example.com": "2"})
+        await record_failed_login(redis, "user@example.com", 2)
+        assert redis._store["login_attempts:user@example.com"] == "2"
+
+    @pytest.mark.asyncio
+    async def test_noop_when_reservation_failed(self):
         redis = _make_redis()
-        await record_failed_login(redis, "user@example.com")
-        redis.expire.assert_called_once()
+        await record_failed_login(redis, "user@example.com", None)
+        redis.expire.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_graceful_on_redis_failure(self):
         """Does not raise when Redis is unavailable."""
         redis = AsyncMock()
-        redis.incr = AsyncMock(side_effect=RedisError("connection lost"))
-        await record_failed_login(redis, "user@example.com")
+        redis.expire = AsyncMock(side_effect=RedisError("connection lost"))
+        await record_failed_login(redis, "user@example.com", 3)
 
 
 class TestClearLoginAttempts:
@@ -185,3 +180,184 @@ class TestLockoutIntegration:
         )
         assert resp.status_code == 200
         assert "login_attempts:good@example.com" not in fake_redis._store
+
+
+_KEY = "login_attempts:{}"
+_PW = "securePass1"
+
+
+class TestAttemptReservedBeforePasswordCheck:
+    """The attempt is counted before bcrypt runs, so concurrent guesses
+    cannot all pass the lockout check while the counter is still low."""
+
+    @pytest.mark.asyncio
+    async def test_login(self, app_client, fake_redis, monkeypatch):
+        seen = []
+
+        def fake_verify(password, password_hash):
+            seen.append(fake_redis._store.get(_KEY.format("race@example.com")))
+            return False
+
+        monkeypatch.setattr("app.routers.auth.verify_password", fake_verify)
+        resp = await app_client.post(
+            "/api/v1/auth/login", json={"email": "race@example.com", "password": "wrong"}
+        )
+        assert resp.status_code == 401
+        assert seen == ["1"]
+
+    @pytest.mark.asyncio
+    async def test_search_login(self, app_client, fake_redis, monkeypatch):
+        seen = []
+
+        def fake_verify(password, password_hash):
+            seen.append(fake_redis._store.get(_KEY.format("race2@example.com")))
+            return False
+
+        monkeypatch.setattr("app.services.pairing_service.verify_password", fake_verify)
+        resp = await app_client.post(
+            "/api/v1/auth/search-login",
+            json={
+                "email": "race2@example.com",
+                "password": "wrong",
+                "device_id": "race-dev",
+                "timezone": "UTC",
+            },
+        )
+        assert resp.status_code == 401
+        assert seen == ["1"]
+
+    @pytest.mark.asyncio
+    async def test_sixth_attempt_is_locked_even_with_correct_password(
+        self, app_client, fake_redis
+    ):
+        """Five reserved attempts lock the account; a later correct password gets 429."""
+        await app_client.post(
+            "/api/v1/auth/register", json={"email": "six@example.com", "password": _PW}
+        )
+        for _ in range(5):
+            resp = await app_client.post(
+                "/api/v1/auth/login", json={"email": "six@example.com", "password": "wrong"}
+            )
+            assert resp.status_code == 401
+        resp = await app_client.post(
+            "/api/v1/auth/login", json={"email": "six@example.com", "password": _PW}
+        )
+        assert resp.status_code == 429
+        assert resp.json()["error"]["code"] == "ACCOUNT_LOCKED"
+
+
+async def _reauth(app_client, route, token, password):
+    headers = {"Authorization": f"Bearer {token}"}
+    if route == "change-password":
+        return await app_client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": password, "new_password": "newSecure2"},
+            headers=headers,
+        )
+    if route == "change-email":
+        return await app_client.post(
+            "/api/v1/auth/change-email",
+            json={"new_email": "moved@example.com", "password": password},
+            headers=headers,
+        )
+    return await app_client.request(
+        "DELETE", "/api/v1/auth/account", json={"password": password}, headers=headers
+    )
+
+
+_REAUTH_ROUTES = ["change-password", "change-email", "delete-account"]
+
+
+class TestReauthLockout:
+    """Password re-verification on authenticated routes shares the login lockout."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("route", _REAUTH_ROUTES)
+    async def test_locked_account_gets_429_with_correct_password(
+        self, app_client, fake_redis, route
+    ):
+        email = f"lock-{route}@example.com"
+        reg = await app_client.post(
+            "/api/v1/auth/register", json={"email": email, "password": _PW}
+        )
+        fake_redis._store[_KEY.format(email)] = "5"
+
+        resp = await _reauth(app_client, route, reg.json()["access_token"], _PW)
+
+        assert resp.status_code == 429
+        assert resp.json()["error"]["code"] == "ACCOUNT_LOCKED"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("route", _REAUTH_ROUTES)
+    async def test_wrong_password_counts_toward_lockout(self, app_client, fake_redis, route):
+        email = f"count-{route}@example.com"
+        reg = await app_client.post(
+            "/api/v1/auth/register", json={"email": email, "password": _PW}
+        )
+
+        resp = await _reauth(app_client, route, reg.json()["access_token"], "wrongPass9")
+
+        assert resp.status_code == 401
+        assert fake_redis._store.get(_KEY.format(email)) == "1"
+
+
+class TestReleaseOnNonCredentialFailure:
+    """A request that fails for any reason other than a wrong password gives
+    its reserved attempt back, so retries during an outage do not lock the user."""
+
+    @pytest.mark.asyncio
+    async def test_login_db_error_releases_attempt(self, app_client, fake_redis, db_session):
+        fake_redis._store[_KEY.format("outage@example.com")] = "2"
+        db_session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+        with pytest.raises(RuntimeError):
+            await app_client.post(
+                "/api/v1/auth/login", json={"email": "outage@example.com", "password": "x"}
+            )
+        assert fake_redis._store[_KEY.format("outage@example.com")] == "2"
+
+    @pytest.mark.asyncio
+    async def test_login_db_error_on_first_attempt_leaves_no_counter(
+        self, app_client, fake_redis, db_session
+    ):
+        db_session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+        with pytest.raises(RuntimeError):
+            await app_client.post(
+                "/api/v1/auth/login", json={"email": "outage1@example.com", "password": "x"}
+            )
+        assert _KEY.format("outage1@example.com") not in fake_redis._store
+
+    @pytest.mark.asyncio
+    async def test_search_login_non_credential_error_releases_attempt(
+        self, app_client, fake_redis, monkeypatch
+    ):
+        fake_redis._store[_KEY.format("outage2@example.com")] = "3"
+        monkeypatch.setattr(
+            "app.routers.auth.search_login", AsyncMock(side_effect=RuntimeError("db down"))
+        )
+        with pytest.raises(RuntimeError):
+            await app_client.post(
+                "/api/v1/auth/search-login",
+                json={
+                    "email": "outage2@example.com",
+                    "password": "x",
+                    "device_id": "outage-dev",
+                    "timezone": "UTC",
+                },
+            )
+        assert fake_redis._store[_KEY.format("outage2@example.com")] == "3"
+
+
+class TestReauthSuccessClearsCounter:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("route", _REAUTH_ROUTES)
+    async def test_correct_password_clears_counter(self, app_client, fake_redis, route):
+        email = f"clear-{route}@example.com"
+        reg = await app_client.post(
+            "/api/v1/auth/register", json={"email": email, "password": _PW}
+        )
+        fake_redis._store[_KEY.format(email)] = "3"
+
+        resp = await _reauth(app_client, route, reg.json()["access_token"], _PW)
+
+        assert resp.status_code == 200
+        assert _KEY.format(email) not in fake_redis._store

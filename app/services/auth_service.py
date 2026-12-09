@@ -34,53 +34,61 @@ _BCRYPT_MAX_BYTES = 72
 # --- Account lockout Redis key schema ---
 # login_attempts:{email} → string counter
 _LOGIN_ATTEMPTS_PREFIX = "login_attempts:"
-_LOCKOUT_THRESHOLDS = [
-    (5, 900),  # 5 failed attempts → 15 min lockout
-    (10, 3600),  # 10 failed attempts → 1 hour lockout
-]
-_LOCKOUT_COUNTER_TTL = 3600  # Counter expires after 1 hour of no activity
+_LOCKOUT_THRESHOLD = 5  # failed attempts before the account locks
+_LOCKOUT_SECONDS = 900  # 15 min lockout
+_LOCKOUT_COUNTER_TTL = 3600  # counting window, from the first attempt
 
 
-async def check_account_lockout(redis: Redis, email: str) -> None:
-    """Check if account is locked out due to failed login attempts.
+async def reserve_login_attempt(redis: Redis, email: str) -> int | None:
+    """Count this password attempt before the password is checked.
 
-    Raises HTTPException(429) if locked.
+    Counting first makes the lockout hold under concurrent guesses: every
+    request takes its own slot, so at most the threshold number of attempts
+    reach bcrypt. Raises HTTPException(429 ACCOUNT_LOCKED) past the first
+    threshold. Returns the attempt number, or None when Redis is unavailable.
     """
     key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
     try:
-        raw = await redis.get(key)
+        attempts = int(await redis.incr(key))
+        # NX: never extend a running lockout, but never leave the key without a TTL
+        await redis.expire(key, _LOCKOUT_COUNTER_TTL, nx=True)
     except RedisError:
         logger.warning("Redis unavailable for lockout check, allowing login")
+        return None
+
+    if attempts > _LOCKOUT_THRESHOLD:
+        raise HTTPException(status_code=429, detail="ACCOUNT_LOCKED")
+    return attempts
+
+
+async def record_failed_login(redis: Redis, email: str, attempts: int | None) -> None:
+    """Start the lockout when a reserved attempt that failed reached the threshold.
+
+    Failures below the threshold leave the TTL alone: the counter TTL is set at
+    reservation, and a slow earlier failure must not overwrite a lockout TTL
+    that a later attempt already started.
+    """
+    if attempts is None or attempts < _LOCKOUT_THRESHOLD:
         return
-
-    if raw is None:
-        return
-
-    attempts = int(raw)
-    for threshold, _lockout_seconds in reversed(_LOCKOUT_THRESHOLDS):
-        if attempts >= threshold:
-            ttl = await redis.ttl(key)
-            if ttl > 0:
-                raise HTTPException(
-                    status_code=429,
-                    detail="ACCOUNT_LOCKED",
-                )
-            break
-
-
-async def record_failed_login(redis: Redis, email: str) -> None:
-    """Increment failed login counter and set TTL based on threshold."""
-    key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
     try:
-        attempts = await redis.incr(key)
-        # Apply the longest matching lockout TTL
-        lockout_ttl = _LOCKOUT_COUNTER_TTL
-        for threshold, ttl in _LOCKOUT_THRESHOLDS:
-            if attempts >= threshold:
-                lockout_ttl = ttl
-        await redis.expire(key, lockout_ttl)
+        await redis.expire(f"{_LOGIN_ATTEMPTS_PREFIX}{email}", _LOCKOUT_SECONDS)
     except RedisError:
         logger.warning("Redis unavailable for login attempt tracking")
+
+
+async def release_login_attempt(redis: Redis, email: str, attempts: int | None) -> None:
+    """Give back a reserved attempt whose request failed before a password verdict.
+
+    Keeps retries during a database outage from locking the account.
+    """
+    if attempts is None:
+        return
+    key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
+    try:
+        if await redis.decr(key) <= 0:
+            await redis.delete(key)
+    except RedisError:
+        logger.warning("Redis unavailable for releasing a login attempt")
 
 
 async def clear_login_attempts(redis: Redis, email: str) -> None:
@@ -115,6 +123,19 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode()[:_BCRYPT_MAX_BYTES], hashed_password.encode())
+
+
+async def verify_reauth_password(redis: Redis, user: User, password: str) -> bool:
+    """Re-check the password of a signed-in user under the same lockout as /login.
+
+    Raises 429 ACCOUNT_LOCKED when locked; returns False on a wrong password.
+    """
+    attempts = await reserve_login_attempt(redis, user.email)
+    if not verify_password(password, user.password_hash):
+        await record_failed_login(redis, user.email, attempts)
+        return False
+    await clear_login_attempts(redis, user.email)
+    return True
 
 
 # Pre-computed bcrypt hash for timing-safe login verification: when a user is
