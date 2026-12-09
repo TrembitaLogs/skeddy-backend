@@ -75,7 +75,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}" >> ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
           rsync -avz --relative -e "ssh -i ~/.ssh/deploy_key" \
-            docker-compose.yml docker-compose.prod.yml scripts/ \
+            docker-compose.yml docker-compose.prod.yml scripts/ loki/ \
             ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:~/skeddy-backend/
           rm -f ~/.ssh/deploy_key
 
