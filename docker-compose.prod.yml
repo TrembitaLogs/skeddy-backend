@@ -1,7 +1,7 @@
 services:
   app:
     build: !reset null
-    image: ${APP_IMAGE:-ghcr.io/skeddy/backend:latest}
+    image: ${APP_IMAGE:?APP_IMAGE must be set}
     environment:
       - APP_VERSION=${APP_VERSION:-}
     ports:

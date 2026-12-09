@@ -407,3 +407,37 @@ async def test_cluster_interval_saved_to_device(app_client, db_session):
     result = await db_session.execute(select(PairedDevice).where(PairedDevice.user_id == user_id))
     device = result.scalar_one()
     assert device.last_interval_sent == 90
+
+
+# ---------------------------------------------------------------------------
+# Regression: the real cluster_gate must read the hardware device_id namespace
+# ---------------------------------------------------------------------------
+
+
+async def test_real_cluster_gate_uses_hardware_device_id(app_client, db_session, fake_redis):
+    """Cluster keys are written under the hardware device_id (cluster manager,
+    penalize path). A penalized device must get search=false from /ping."""
+    from app.models.app_config import AppConfig
+    from app.services.cluster_service import DEVICE_CLUSTER_KEY
+
+    _reg, pairing = await _setup_active_device(
+        app_client, db_session, "hwgate@example.com", "hw-gate-dev"
+    )
+    db_session.add(AppConfig(key="clustering_enabled", value="true"))
+    await db_session.commit()
+    fake_redis._store[DEVICE_CLUSTER_KEY.format(device_id="hw-gate-dev")] = (
+        '{"cluster_id": "c1", "status": "penalized"}'
+    )
+
+    now = datetime(2024, 3, 13, 14, 0, tzinfo=ZoneInfo("UTC"))
+    with _patch_now(now):
+        resp = await app_client.post(
+            PING_URL,
+            json=_ping_body(),
+            headers=_device_headers(pairing["device_token"], "hw-gate-dev"),
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["search"] is False
+    assert data["interval_seconds"] == 60

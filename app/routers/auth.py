@@ -71,6 +71,7 @@ from app.services.email_service import (
     send_verification_code,
     send_welcome_email,
 )
+from app.services.fcm_service import clear_fcm_token
 from app.services.pairing_service import search_login
 from app.utils.codes import generate_six_digit_code
 
@@ -518,6 +519,7 @@ async def logout(
     credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
 ):
     await delete_user_refresh_tokens(db, current_user.id)
+    await clear_fcm_token(db, current_user.id)
     try:
         await blacklist_access_token(redis, credentials.credentials)
     except RedisError:

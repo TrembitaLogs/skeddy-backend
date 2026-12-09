@@ -162,5 +162,27 @@ async def test_update_user_fcm_token_calls_db():
 
     await update_user_fcm_token(mock_db, user_id, "new_token")
 
-    mock_db.execute.assert_called_once()
+    # unbind from other users, then bind to this user
+    assert mock_db.execute.call_count == 2
     mock_db.commit.assert_called_once()
+
+
+async def test_register_same_token_unbinds_previous_user(app_client, db_session: AsyncSession):
+    """One FCM token belongs to one account: registering it for B clears it from A."""
+    token_a = await _register_and_get_token(app_client, email="fcm-a@example.com")
+    token_b = await _register_and_get_token(app_client, email="fcm-b@example.com")
+    for jwt_token in (token_a, token_b):
+        resp = await app_client.post(
+            FCM_REGISTER_URL,
+            json={"fcm_token": "shared_device_token"},
+            headers={"Authorization": f"Bearer {jwt_token}"},
+        )
+        assert resp.status_code == 200
+
+    rows = (
+        await db_session.execute(
+            select(User.email, User.fcm_token).execution_options(populate_existing=True)
+        )
+    ).all()
+    holders = {email for email, tok in rows if tok == "shared_device_token"}
+    assert holders == {"fcm-b@example.com"}

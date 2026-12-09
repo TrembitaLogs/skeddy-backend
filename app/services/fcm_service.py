@@ -62,7 +62,10 @@ def initialize_firebase() -> None:
 
 
 async def update_user_fcm_token(db: AsyncSession, user_id: UUID, fcm_token: str) -> None:
-    """Update the FCM token for a user."""
+    """Bind the FCM token to this user only: clear it from any other account first."""
+    await db.execute(
+        update(User).where(User.fcm_token == fcm_token, User.id != user_id).values(fcm_token=None)
+    )
     await db.execute(update(User).where(User.id == user_id).values(fcm_token=fcm_token))
     await db.commit()
     logger.info("Updated FCM token for user %s", user_id)
