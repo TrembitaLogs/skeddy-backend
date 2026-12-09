@@ -301,7 +301,7 @@ class TestSendWelcomeEmail:
             }
 
             db_mock = object()
-            redis_mock = object()
+            redis_mock = AsyncMock(incr=AsyncMock(return_value=1))  # under mail budget
             await send_welcome_email(
                 "driver@example.com", language="en", db=db_mock, redis=redis_mock
             )
@@ -363,7 +363,7 @@ class TestSendWelcomeEmail:
             mock_settings.SEARCH_APP_UPDATE_URL = "https://example.com/search.apk"
 
             db_mock = object()
-            redis_mock = object()
+            redis_mock = AsyncMock(incr=AsyncMock(return_value=1))  # under mail budget
             await send_welcome_email(
                 "driver@example.com", language="en", db=db_mock, redis=redis_mock
             )

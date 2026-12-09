@@ -97,8 +97,36 @@ def _resolve_template(
     return fallback.get(language) or fallback.get("en", {"subject": "", "body": ""})
 
 
-async def _send_email(to_email: str, subject: str, body: str, log_label: str) -> None:
-    """Send an email via SMTP."""
+# Per-recipient budget: (window seconds, max mails). Requester-keyed rate limits
+# do not stop many IPs or throwaway accounts from mailing one address.
+_MAIL_BUDGET = ((3600, 5), (86400, 10))
+
+
+async def _recipient_over_budget(redis: Redis, to_email: str) -> bool:
+    """Count this mail against the recipient's budget; True when it must not be sent.
+
+    Fails open: a Redis outage must not block password-reset codes.
+    """
+    address = to_email.strip().lower()
+    try:
+        for window, limit in _MAIL_BUDGET:
+            key = f"mail_budget:{window}:{address}"
+            sent = int(await redis.incr(key))
+            await redis.expire(key, window, nx=True)
+            if sent > limit:
+                return True
+    except RedisError:
+        logger.warning("Redis unavailable for mail budget, sending anyway")
+    return False
+
+
+async def _send_email(
+    to_email: str, subject: str, body: str, log_label: str, redis: Redis | None
+) -> None:
+    """Send an email via SMTP, unless the recipient's budget is spent (then skip silently)."""
+    if redis is not None and await _recipient_over_budget(redis, to_email):
+        logger.warning("%s to %s skipped: recipient mail budget spent", log_label, to_email)
+        return
     message = EmailMessage()
     message["From"] = settings.EMAIL_FROM
     message["To"] = to_email
@@ -145,7 +173,7 @@ async def _send_code_email(
     """Send a templated code email (shared logic for all code-based emails)."""
     templates = await _get_templates(db, redis)
     t = _resolve_template(templates, template_type, language)
-    await _send_email(to_email, t["subject"], t["body"].format(code=code), log_label)
+    await _send_email(to_email, t["subject"], t["body"].format(code=code), log_label, redis)
 
 
 async def send_password_reset_code(
@@ -218,4 +246,4 @@ async def send_welcome_email(
         search_app_url=settings.SEARCH_APP_UPDATE_URL,
         bonus_amount=bonus_amount,
     )
-    await _send_email(to_email, t["subject"], body, "Welcome email")
+    await _send_email(to_email, t["subject"], body, "Welcome email", redis)

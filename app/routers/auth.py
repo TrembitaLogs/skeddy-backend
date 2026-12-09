@@ -68,7 +68,7 @@ from app.services.auth_service import (
     verify_verify_code,
 )
 from app.services.config_service import get_registration_bonus_credits
-from app.services.credit_service import add_credits, cache_balance
+from app.services.credit_service import add_credits, cache_balance, claim_registration_bonus
 from app.services.email_service import (
     send_email_change_code,
     send_password_reset_code,
@@ -350,9 +350,10 @@ async def verify_email(
         current_user.email_verified = True
         await db.flush()
 
-        # Grant registration bonus now that email is verified (S-04 fix)
+        # Grant registration bonus now that email is verified (S-04 fix): once per
+        # account, and once per address (the claim survives account deletion).
         new_balance: int | None = None
-        existing_bonus = await db.execute(
+        already_paid = await db.scalar(
             select(CreditTransaction.id)
             .where(
                 CreditTransaction.user_id == current_user.id,
@@ -360,7 +361,7 @@ async def verify_email(
             )
             .limit(1)
         )
-        if existing_bonus.scalar_one_or_none() is None:
+        if already_paid is None and await claim_registration_bonus(db, current_user.email):
             new_balance = await add_credits(
                 user_id=current_user.id,
                 amount=await get_registration_bonus_credits(db, redis),
