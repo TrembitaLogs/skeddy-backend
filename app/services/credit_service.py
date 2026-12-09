@@ -1,16 +1,21 @@
 import contextlib
+import hashlib
 import logging
+from typing import cast
 from uuid import UUID
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.paired_device import PairedDevice
+from app.models.registration_bonus_claim import RegistrationBonusClaim
 from app.schemas.errors import raise_api_error
 from app.services.cluster_service import remove_device_from_cluster
 from app.services.config_service import (
@@ -165,6 +170,25 @@ async def charge_credits(
             )
 
     return (charged_amount, new_balance)
+
+
+def bonus_claim_key(email: str) -> str:
+    """SHA-256 of the normalized address: the registration-bonus claim key."""
+    return hashlib.sha256(email.strip().lower().encode()).hexdigest()
+
+
+async def claim_registration_bonus(db: AsyncSession, email: str) -> bool:
+    """Record that this address got the registration bonus. Does NOT commit.
+
+    Returns True only for the first claim of the address, ever: the claim has no
+    FK to users, so deleting the account and registering again does not reset it.
+    """
+    result = await db.execute(
+        pg_insert(RegistrationBonusClaim)
+        .values(email_hash=bonus_claim_key(email))
+        .on_conflict_do_nothing(index_elements=["email_hash"])
+    )
+    return cast(CursorResult, result).rowcount == 1
 
 
 async def cache_balance(user_id: UUID, balance: int, redis: Redis) -> None:

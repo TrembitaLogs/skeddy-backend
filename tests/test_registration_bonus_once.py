@@ -1,0 +1,109 @@
+"""The registration bonus goes to a verified email address once, across account deletions."""
+
+from uuid import UUID
+
+from sqlalchemy import func, select
+
+from app.models.credit_balance import CreditBalance
+from app.models.credit_transaction import CreditTransaction, TransactionType
+from app.services.auth_service import store_verify_code
+
+_PASSWORD = "securePass1"
+_CODE = "593817"
+
+
+async def _register_and_verify(app_client, fake_redis, email: str) -> dict:
+    resp = await app_client.post(
+        "/api/v1/auth/register", json={"email": email, "password": _PASSWORD}
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    headers = {"Authorization": f"Bearer {data['access_token']}"}
+    await store_verify_code(fake_redis, data["user_id"], _CODE)
+    resp = await app_client.post(
+        "/api/v1/auth/verify-email", json={"code": _CODE}, headers=headers
+    )
+    assert resp.status_code == 200
+    return {"user_id": data["user_id"], "headers": headers}
+
+
+async def _balance(db_session, user_id: str) -> int:
+    return await db_session.scalar(
+        select(CreditBalance.balance).where(CreditBalance.user_id == UUID(user_id))
+    )
+
+
+async def _bonus_rows(db_session) -> int:
+    return await db_session.scalar(
+        select(func.count())
+        .select_from(CreditTransaction)
+        .where(CreditTransaction.type == TransactionType.REGISTRATION_BONUS)
+    )
+
+
+async def _delete(app_client, account: dict) -> None:
+    resp = await app_client.request(
+        "DELETE",
+        "/api/v1/auth/account",
+        json={"password": _PASSWORD},
+        headers=account["headers"],
+    )
+    assert resp.status_code == 200
+
+
+async def test_reregistering_a_deleted_email_gets_no_second_bonus(
+    app_client, fake_redis, db_session
+):
+    first = await _register_and_verify(app_client, fake_redis, "farm@example.com")
+    assert await _balance(db_session, first["user_id"]) > 0
+    await _delete(app_client, first)
+
+    # Case variant of the same mailbox.
+    second = await _register_and_verify(app_client, fake_redis, "Farm@Example.com")
+
+    assert await _balance(db_session, second["user_id"]) == 0
+    assert await _bonus_rows(db_session) == 1
+
+
+async def test_claim_stays_with_the_address_after_the_account_moves_away(
+    app_client, fake_redis, db_session
+):
+    """The claim is keyed on the address, not the account that later changed it."""
+    owner = await _register_and_verify(app_client, fake_redis, "first@example.com")
+    resp = await app_client.post(
+        "/api/v1/auth/change-email",
+        json={"new_email": "moved@example.com", "password": _PASSWORD},
+        headers=owner["headers"],
+    )
+    assert resp.status_code == 200
+    await store_verify_code(fake_redis, owner["user_id"], _CODE, new_email="moved@example.com")
+    resp = await app_client.post(
+        "/api/v1/auth/verify-email", json={"code": _CODE}, headers=owner["headers"]
+    )
+    assert resp.status_code == 200
+    await _delete(app_client, owner)
+
+    again = await _register_and_verify(app_client, fake_redis, "first@example.com")
+
+    assert await _balance(db_session, again["user_id"]) == 0
+
+
+async def test_same_account_never_gets_a_second_bonus(app_client, fake_redis, db_session):
+    """Re-verification under a new address (e.g. admin cleared email_verified) pays nothing."""
+    from app.models.user import User
+
+    account = await _register_and_verify(app_client, fake_redis, "once@example.com")
+    balance = await _balance(db_session, account["user_id"])
+    user = await db_session.get(User, UUID(account["user_id"]))
+    user.email = "fresh-address@example.com"
+    user.email_verified = False
+    await db_session.commit()
+
+    await store_verify_code(fake_redis, account["user_id"], _CODE)
+    resp = await app_client.post(
+        "/api/v1/auth/verify-email", json={"code": _CODE}, headers=account["headers"]
+    )
+
+    assert resp.status_code == 200
+    assert await _balance(db_session, account["user_id"]) == balance
+    assert await _bonus_rows(db_session) == 1

@@ -97,8 +97,55 @@ def _resolve_template(
     return fallback.get(language) or fallback.get("en", {"subject": "", "body": ""})
 
 
-async def _send_email(to_email: str, subject: str, body: str, log_label: str) -> None:
-    """Send an email via SMTP."""
+# Per-recipient budgets: kind -> ((window seconds, max mails), ...). Requester-keyed
+# rate limits do not stop many IPs or throwaway accounts from mailing one address.
+# Kinds keep separate counters so a flood of one cannot block another. Reset codes
+# are not budgeted: a stranger could spend that budget and block recovery.
+_MAIL_BUDGETS = {
+    # Welcome mail and change-email code: anyone can aim them at any address.
+    "unsolicited": ((3600, 5), (86400, 10)),
+    # One account can ask for only 3 codes an hour, so the owner needs few; a high
+    # cap makes blocking the owner cost many throwaway register/delete cycles.
+    "verification": ((3600, 15), (86400, 50)),
+}
+
+
+async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool:
+    """Count this mail against the recipient's budget; True when it must not be sent.
+
+    Fails open: a Redis outage must not block password-reset codes.
+    """
+    address = to_email.strip().lower()
+    try:
+        for window, limit in _MAIL_BUDGETS[kind]:
+            key = f"mail_budget:{kind}:{window}:{address}"
+            sent = int(await redis.incr(key))
+            await redis.expire(key, window, nx=True)
+            if sent > limit:
+                return True
+    except RedisError:
+        logger.warning("Redis unavailable for mail budget, sending anyway")
+    return False
+
+
+async def _send_email(
+    to_email: str,
+    subject: str,
+    body: str,
+    log_label: str,
+    redis: Redis | None = None,
+    budget: str | None = None,
+) -> None:
+    """Send an email via SMTP. With a budget kind, skip silently once it is spent."""
+    if budget is not None and redis is None:
+        logger.error("%s to %s sent without its recipient budget: no Redis", log_label, to_email)
+    elif (
+        budget is not None
+        and redis is not None
+        and await _recipient_over_budget(redis, to_email, budget)
+    ):
+        logger.warning("%s to %s skipped: recipient mail budget spent", log_label, to_email)
+        return
     message = EmailMessage()
     message["From"] = settings.EMAIL_FROM
     message["To"] = to_email
@@ -141,11 +188,13 @@ async def _send_code_email(
     language: str = "en",
     db: AsyncSession | None = None,
     redis: Redis | None = None,
+    budget: str | None = None,
 ) -> None:
     """Send a templated code email (shared logic for all code-based emails)."""
     templates = await _get_templates(db, redis)
     t = _resolve_template(templates, template_type, language)
-    await _send_email(to_email, t["subject"], t["body"].format(code=code), log_label)
+    body = t["body"].format(code=code)
+    await _send_email(to_email, t["subject"], body, log_label, redis, budget)
 
 
 async def send_password_reset_code(
@@ -169,8 +218,9 @@ async def send_email_change_code(
     redis: Redis | None = None,
 ) -> None:
     """Send a verification code for email change request."""
+    # Any account can aim this at any address.
     await _send_code_email(
-        to_email, code, "EMAIL_CHANGE", "Email change code", language, db, redis
+        to_email, code, "EMAIL_CHANGE", "Email change code", language, db, redis, "unsolicited"
     )
 
 
@@ -182,8 +232,10 @@ async def send_verification_code(
     redis: Redis | None = None,
 ) -> None:
     """Send an email verification code after registration."""
+    # Register/delete loops can aim this at any address; own budget so an
+    # unsolicited flood cannot block the owner's code.
     await _send_code_email(
-        to_email, code, "VERIFICATION", "Verification code", language, db, redis
+        to_email, code, "VERIFICATION", "Verification code", language, db, redis, "verification"
     )
 
 
@@ -218,4 +270,4 @@ async def send_welcome_email(
         search_app_url=settings.SEARCH_APP_UPDATE_URL,
         bonus_amount=bonus_amount,
     )
-    await _send_email(to_email, t["subject"], body, "Welcome email")
+    await _send_email(to_email, t["subject"], body, "Welcome email", redis, "unsolicited")

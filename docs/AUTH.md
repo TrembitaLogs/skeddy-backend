@@ -32,6 +32,12 @@ Rate limits are enforced by slowapi. Responses include `X-RateLimit-*` and
 
 ## Registration Flow
 
+**Email case**: every request schema lowercases email fields
+(`NormalizedEmail`), the admin form lowercases on save, and
+`ck_users_email_lowercase` rejects anything else. One mailbox is one account,
+and the Redis keys keyed on email (lockout, reset codes) cannot be split by
+case variants.
+
 ```
 Client                           Server                          Redis / DB
   |                                |                                |
@@ -86,6 +92,26 @@ Max attempts: `VERIFY_CODE_MAX_ATTEMPTS = 5`. Sending a new code (via
 `/resend-verification` or `/change-email`) overwrites the existing Redis key.
 Registration bonus credits are still granted atomically on first successful
 verification, and `POST /search/start` still requires a verified email.
+
+The bonus is granted once per email address for the lifetime of the system:
+`claim_registration_bonus` inserts SHA-256 of the lowercased, trimmed address
+into `registration_bonus_claims` (no FK to `users`) and grants the bonus only
+when that insert creates the row. Deleting the account and registering the same
+address again does not reset the claim.
+
+**Mail budget**: mail that a stranger can aim at any address counts against the
+recipient address, in Redis (`mail_budget:{kind}:{window}:{address}`). Kinds
+have separate counters, so a flood of one cannot block another:
+`unsolicited` (the welcome mail from `/register` and the code from
+`/change-email`): 5 per hour, 10 per day; `verification` (codes from
+`/resend-verification`, which a register/delete loop can aim at any address):
+15 per hour, 50 per day. One account can request only 3 codes an hour, so the
+higher verification cap costs the owner nothing and makes it expensive for a
+stranger to spend the budget before the owner registers.
+Over budget the mail is skipped silently and the endpoint still returns 200.
+Password-reset codes are not budgeted: a stranger could spend that budget and
+block account recovery; `/request-reset` keeps its 1/min per-IP limit. When
+Redis is unavailable the mail is sent.
 
 ---
 
@@ -418,6 +444,7 @@ slowapi via the `response: Response` parameter present in every handler.
 | `login_attempts:{email}`      | Integer counter (string)           | 3600 s; 900 s once locked             |
 | `login_attempts:admin:{ip}`   | Admin login counter                | Same as above                         |
 | `admin_session:{sid}`         | SHA-256 of `ADMIN_PASSWORD` hash   | 8 h                                   |
+| `mail_budget:{kind}:{window}:{email}` | Mails of that kind sent to the address | 3600 s and 86400 s windows |
 | `blacklist:{jti}`             | `"1"`                              | Remaining token lifetime              |
 | `verify_code:{user_id}`       | JSON `{code_hash, attempts, ...}`  | `VERIFY_CODE_TTL` = 1800 s            |
 | `verify_code:{user_id}:attempts` | Integer attempt counter (atomic `INCR`) | Same as its code              |

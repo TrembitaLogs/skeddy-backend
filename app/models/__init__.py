@@ -8,6 +8,7 @@ from app.models.paired_device import PairedDevice
 from app.models.purchase_order import PurchaseOrder
 from app.models.push_template import PushTemplate
 from app.models.refresh_token import RefreshToken
+from app.models.registration_bonus_claim import RegistrationBonusClaim
 from app.models.ride import Ride
 from app.models.search_filters import SearchFilters
 from app.models.search_status import SearchStatus
@@ -24,6 +25,7 @@ __all__ = [
     "PurchaseOrder",
     "PushTemplate",
     "RefreshToken",
+    "RegistrationBonusClaim",
     "Ride",
     "SearchFilters",
     "SearchStatus",

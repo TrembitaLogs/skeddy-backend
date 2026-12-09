@@ -1,12 +1,14 @@
 import uuid
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
+
+from app.schemas.auth import NormalizedEmail
 
 
 class SearchLoginRequest(BaseModel):
     """Request for POST /auth/search-login — Search App email/password login."""
 
-    email: EmailStr
+    email: NormalizedEmail
     password: str
     device_id: str = Field(min_length=1)
     device_model: str | None = Field(default=None, max_length=255)
