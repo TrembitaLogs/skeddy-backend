@@ -267,7 +267,7 @@ async def lock_password_if_current(db: AsyncSession, user_id: UUID, verified_has
 async def set_password(db: AsyncSession, user: User, password_hash: str) -> datetime:
     """Store a new password hash and delete every credential issued from the old one.
 
-    Ends refresh tokens and the Search device token; access tokens die through
+    Ends refresh tokens, the Search device token and the FCM token; access tokens die through
     password_changed_at. Does NOT commit. Returns the new password_changed_at.
     """
     await lock_user_row(db, user.id)
@@ -276,6 +276,8 @@ async def set_password(db: AsyncSession, user: User, password_hash: str) -> date
     changed_at = datetime.now(UTC)
     user.password_hash = password_hash
     user.password_changed_at = changed_at
+    # Pushes go to the device of the old session until it registers again.
+    user.fcm_token = None
     await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
     await db.execute(delete(PairedDevice).where(PairedDevice.user_id == user.id))
     await db.execute(delete(AcceptFailure).where(AcceptFailure.user_id == user.id))

@@ -110,12 +110,30 @@ _MAIL_BUDGETS = {
 }
 
 
+_GMAIL_DOMAINS = ("gmail.com", "googlemail.com")
+
+
+def mailbox_address(email: str) -> str:
+    """The mailbox an address reaches: lowercased, with any +tag dropped.
+
+    Gmail ignores dots in the local part, and googlemail.com is the same service.
+    A heuristic, not a guaranteed identity: on a server without subaddressing,
+    ann+a@ and ann+b@ are two mailboxes and now share one budget and one bonus.
+    The backfill migration 4d9e6f1a3b52 mirrors this in SQL: change both together.
+    """
+    local, at, domain = email.strip().lower().rpartition("@")
+    local = local.split("+", 1)[0]
+    if at and domain in _GMAIL_DOMAINS:
+        return local.replace(".", "") + "@gmail.com"
+    return local + at + domain
+
+
 async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool:
     """Count this mail against the recipient's budget; True when it must not be sent.
 
     Fails open: a Redis outage must not block password-reset codes.
     """
-    address = to_email.strip().lower()
+    address = mailbox_address(to_email)
     try:
         for window, limit in _MAIL_BUDGETS[kind]:
             key = f"mail_budget:{kind}:{window}:{address}"

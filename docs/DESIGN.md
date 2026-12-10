@@ -210,7 +210,7 @@ Full details deferred to `AUTH.md` (Task 16). Summary:
 - Rate limiting: SlowAPI backed by Redis with automatic in-memory fallback (sliding window, configurable limits).
 - CSRF protection: origin-header check on state-mutating requests.
 - Health endpoint hides component detail unless the `X-Health-Token` header matches `HEALTH_DETAILS_TOKEN`.
-- Admin CSV exports prefix text cells that start with `=`, `+`, `-`, `@`, tab or CR with `'` (`SafeCsvModelView`), so spreadsheets do not run them as formulas.
+- Admin CSV exports prefix text cells that start with `=`, `+`, `-`, `@`, tab or CR with `'` (`SafeCsvModelView`), so spreadsheets do not run them as formulas. The same `'` goes before such a character when it follows `;`, tab, CR or LF inside a cell, or leading blanks or quotes: a sheet that splits on `;` or tab, or trims the cell, would start a formula there.
 - Admin Swagger UI loads a pinned `swagger-ui-dist` version with SRI hashes.
 
 ---
