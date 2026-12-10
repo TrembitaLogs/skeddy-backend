@@ -62,7 +62,15 @@ def test_every_exporting_admin_view_is_safe():
     ]
 
     assert len(views) > 5, "admin views not found"
-    assert [cls.__name__ for cls in views if not issubclass(cls, SafeCsvModelView)] == []
+    unsafe = [
+        cls.__name__
+        for cls in views
+        if not issubclass(cls, SafeCsvModelView)
+        # An override or the pretty exporter would bypass the neutralisation.
+        or cls.export_data is not SafeCsvModelView.export_data
+        or cls.use_pretty_export
+    ]
+    assert unsafe == []
 
 
 class _Related:

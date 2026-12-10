@@ -114,9 +114,24 @@ def test_health_details_token_is_optional():
 
 
 @pytest.mark.parametrize(
-    "origin", ["http://localhost:5173", "http://127.0.0.1", "https://localhost:3000"]
+    "origin",
+    [
+        "http://localhost:5173",
+        "http://127.0.0.1",
+        "https://localhost:3000",
+        "https://[::1]:3000",
+        "https://127.0.0.2",
+        "https://app.localhost",
+    ],
 )
-def test_cors_localhost_rejected_in_production(origin):
+def test_cors_loopback_rejected_in_production(origin):
     """Production must not trust a page on the admin's own machine (CORS + admin CSRF check)."""
-    with pytest.raises(ValidationError, match="localhost"):
+    # The hint matters: a dev .env without ENVIRONMENT hits this and looks like a CORS bug.
+    with pytest.raises(ValidationError, match="ENVIRONMENT=dev or staging"):
         Settings(**{**_PROD_READY, "CORS_ORIGINS": f"https://app.skeddy.net,{origin}"})
+
+
+def test_unknown_environment_rejected():
+    """A typo such as "stagingg" must not give a mix of strict and relaxed checks."""
+    with pytest.raises(ValidationError, match="ENVIRONMENT"):
+        Settings(**{**_PROD_READY, "ENVIRONMENT": "stagingg"})

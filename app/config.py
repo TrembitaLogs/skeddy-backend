@@ -1,5 +1,7 @@
+import ipaddress
 import logging
 import re
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import computed_field, model_validator
@@ -8,6 +10,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # http:// is allowed only for localhost / 127.0.0.1 dev frontends (any port), and only
 # on staging; production rejects loopback origins. Other http:// origins are blocked.
 _LOCALHOST_HTTP_RE = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$")
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    host = urlsplit(origin).hostname or ""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _is_placeholder(secret: str) -> bool:
@@ -133,7 +145,7 @@ class Settings(BaseSettings):
 
     # Environment identifier (dev, staging, production). Defaults to production so a
     # deploy that forgets it still gets the production checks below.
-    ENVIRONMENT: str = "production"
+    ENVIRONMENT: Literal["dev", "staging", "production"] = "production"
 
     # Public-facing API base URL used by Swagger UI as the OpenAPI `servers[0].url`.
     # When empty (dev default), Swagger UI falls back to the current host
@@ -145,7 +157,7 @@ class Settings(BaseSettings):
     APP_VERSION: str = "dev"
 
     @model_validator(mode="after")
-    def _warn_missing_production_settings(self) -> "Settings":
+    def _validate_secrets_and_cors(self) -> "Settings":
         """Reject unsafe settings; production/staging get the stricter checks."""
         _logger = logging.getLogger(__name__)
 
@@ -189,13 +201,13 @@ class Settings(BaseSettings):
         if self.ENVIRONMENT == "production":
             # Loopback origins are for frontend developers on the staging stack only.
             loopback = [
-                o.strip()
-                for o in self.CORS_ORIGINS.split(",")
-                if urlsplit(o.strip()).hostname in ("localhost", "127.0.0.1")
+                o.strip() for o in self.CORS_ORIGINS.split(",") if _is_loopback_origin(o.strip())
             ]
             if loopback:
                 raise ValueError(
-                    f"CORS_ORIGINS must not include localhost in production: {loopback}"
+                    f"CORS_ORIGINS must not include localhost in production: {loopback} "
+                    "(ENVIRONMENT is production; set ENVIRONMENT=dev or staging for "
+                    "local or test stacks)"
                 )
         if not self.SENTRY_DSN:
             _logger.warning("SENTRY_DSN is not set — error tracking is disabled")
