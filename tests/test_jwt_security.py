@@ -199,18 +199,16 @@ def test_jwt_secret_short_raises_in_production():
         )
 
 
-def test_jwt_secret_default_logs_warning(caplog):
-    """JWT_SECRET with default placeholder value must log a warning."""
-    import logging
-
-    with caplog.at_level(logging.WARNING, logger="app.config"):
+def test_jwt_secret_default_placeholder_raises():
+    """JWT_SECRET left at the .env.example placeholder must fail, even in dev."""
+    with pytest.raises(ValueError, match="JWT_SECRET"):
         Settings(
             DATABASE_URL="postgresql+asyncpg://x:x@localhost/x",
             REDIS_URL="redis://localhost",
             JWT_SECRET="your-super-secret-key-change-in-production",
             ENVIRONMENT="dev",
+            ADMIN_SECRET_KEY="b" * 32,
         )
-    assert "default/placeholder" in caplog.text
 
 
 def test_jwt_secret_valid_no_error():

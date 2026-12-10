@@ -4,16 +4,16 @@
 import logging
 from typing import Any, ClassVar
 
-from sqladmin import ModelView
 from starlette.requests import Request
 
+from app.admin.csv_export import SafeCsvModelView
 from app.models.push_template import PushTemplate
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("audit.admin")
 
 
-class PushTemplateAdmin(ModelView, model=PushTemplate):
+class PushTemplateAdmin(SafeCsvModelView, model=PushTemplate):
     """Admin view for managing push notification templates.
 
     Each row is a notification type with localized title/body.

@@ -121,6 +121,7 @@ async def test_sentry_events_do_not_carry_request_secrets():
                 headers={
                     "X-Admin-Secret": "secret-admin-header",
                     "X-Device-Token": "secret-device-token",
+                    "X-Health-Token": "secret-health-token",
                 },
             )
         sentry_sdk.flush()
@@ -131,6 +132,7 @@ async def test_sentry_events_do_not_carry_request_secrets():
         headers = error_events[0]["request"]["headers"]
         assert headers["x-admin-secret"] == "[Filtered]"
         assert headers["x-device-token"] == "[Filtered]"
+        assert headers["x-health-token"] == "[Filtered]"
         payload = json.dumps(events)
         for secret in (
             "secret-password-1",

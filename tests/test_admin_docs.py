@@ -47,3 +47,16 @@ class TestAdminDocsAuthenticated:
         data = resp.json()
         assert "openapi" in data
         assert "paths" in data
+
+    async def test_swagger_assets_are_pinned_with_sri(self, admin_client):
+        """CDN assets need an exact version and an integrity hash, or the CDN controls admin JS."""
+        import re
+
+        html = (await admin_client.client.get("/admin/api-docs")).text
+        tags = re.findall(r"<(?:script|link)\b[^>]*cdn\.jsdelivr\.net[^>]*>", html)
+
+        assert len(tags) == 2
+        for tag in tags:
+            assert re.search(r"swagger-ui-dist@\d+\.\d+\.\d+/", tag), tag
+            assert re.search(r'integrity="sha(256|384|512)-[A-Za-z0-9+/=]+"', tag), tag
+            assert 'crossorigin="anonymous"' in tag, tag

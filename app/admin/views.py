@@ -9,11 +9,11 @@ from typing import Any, ClassVar
 from markupsafe import Markup
 from pydantic import BaseModel
 from redis.exceptions import RedisError
-from sqladmin import ModelView
 from sqlalchemy.ext.asyncio import async_object_session
 from starlette.requests import Request
 from wtforms import Form, PasswordField, TextAreaField
 
+from app.admin.csv_export import SafeCsvModelView
 from app.models.accept_failure import AcceptFailure
 from app.models.app_config import AppConfig
 from app.models.legacy_credit import LegacyCredit
@@ -66,7 +66,7 @@ def _get_json_validators() -> dict[str, type[BaseModel]]:
     return _JSON_VALIDATORS
 
 
-class AppConfigAdmin(ModelView, model=AppConfig):
+class AppConfigAdmin(SafeCsvModelView, model=AppConfig):
     """Admin view for AppConfig model with JSON validation."""
 
     name = "App Config"
@@ -128,7 +128,7 @@ class AppConfigAdmin(ModelView, model=AppConfig):
             logger.warning("Cache invalidation failed for key %s", model.key, exc_info=True)
 
 
-class UserAdmin(ModelView, model=User):
+class UserAdmin(SafeCsvModelView, model=User):
     """Admin view for User model."""
 
     name = "User"
@@ -248,7 +248,7 @@ class UserAdmin(ModelView, model=User):
         )
 
 
-class PairedDeviceAdmin(ModelView, model=PairedDevice):
+class PairedDeviceAdmin(SafeCsvModelView, model=PairedDevice):
     """Admin view for PairedDevice model."""
 
     name = "Paired Device"
@@ -306,7 +306,7 @@ class PairedDeviceAdmin(ModelView, model=PairedDevice):
         )
 
 
-class SearchFiltersAdmin(ModelView, model=SearchFilters):
+class SearchFiltersAdmin(SafeCsvModelView, model=SearchFilters):
     """Admin view for SearchFilters model."""
 
     name = "Search Filter"
@@ -326,7 +326,7 @@ class SearchFiltersAdmin(ModelView, model=SearchFilters):
     column_sortable_list: ClassVar = [SearchFilters.min_price, SearchFilters.working_time]
 
 
-class SearchStatusAdmin(ModelView, model=SearchStatus):
+class SearchStatusAdmin(SafeCsvModelView, model=SearchStatus):
     """Admin view for SearchStatus model."""
 
     name = "Search Status"
@@ -347,7 +347,7 @@ class SearchStatusAdmin(ModelView, model=SearchStatus):
     column_sortable_list: ClassVar = [SearchStatus.is_active, SearchStatus.updated_at]
 
 
-class RideAdmin(ModelView, model=Ride):
+class RideAdmin(SafeCsvModelView, model=Ride):
     """Admin view for Ride model."""
 
     name = "Ride"
@@ -395,7 +395,7 @@ class RideAdmin(ModelView, model=Ride):
         )
 
 
-class AcceptFailureAdmin(ModelView, model=AcceptFailure):
+class AcceptFailureAdmin(SafeCsvModelView, model=AcceptFailure):
     """Admin view for AcceptFailure model."""
 
     name = "Accept Failure"
@@ -450,7 +450,7 @@ class AcceptFailureAdmin(ModelView, model=AcceptFailure):
         )
 
 
-class RefreshTokenAdmin(ModelView, model=RefreshToken):
+class RefreshTokenAdmin(SafeCsvModelView, model=RefreshToken):
     """Admin view for RefreshToken model."""
 
     name = "Refresh Token"
@@ -489,7 +489,7 @@ class RefreshTokenAdmin(ModelView, model=RefreshToken):
         )
 
 
-class LegacyCreditAdmin(ModelView, model=LegacyCredit):
+class LegacyCreditAdmin(SafeCsvModelView, model=LegacyCredit):
     """Admin view for legacy credit records imported from the old system."""
 
     name = "Legacy Credit"

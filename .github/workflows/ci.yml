@@ -107,6 +107,8 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/skeddy_test
       REDIS_URL: redis://localhost:6379/0
       JWT_SECRET: ci-test-secret-key-not-for-production
+      ADMIN_SECRET_KEY: ci-admin-session-key-not-for-production
+      ENVIRONMENT: dev
       JWT_ALGORITHM: HS256
 
     steps:

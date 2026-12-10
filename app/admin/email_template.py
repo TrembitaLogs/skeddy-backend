@@ -5,16 +5,16 @@ import logging
 from typing import Any, ClassVar
 
 from redis.exceptions import RedisError
-from sqladmin import ModelView
 from starlette.requests import Request
 
+from app.admin.csv_export import SafeCsvModelView
 from app.models.email_template import EmailTemplate
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("audit.admin")
 
 
-class EmailTemplateAdmin(ModelView, model=EmailTemplate):
+class EmailTemplateAdmin(SafeCsvModelView, model=EmailTemplate):
     """Admin view for managing email templates.
 
     Each row is an email type with localized subject/body.
