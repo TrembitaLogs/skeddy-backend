@@ -134,3 +134,26 @@ def test_lowercase_migration_names_case_duplicates():
     assert "twin@example.com" in message
     assert "00000000-0000-0000-0000-00000000000a" in message
     _sql("DELETE FROM users")
+
+
+def test_plus_tag_claims_are_backfilled_under_the_mailbox_key():
+    """Claims made before the +tag rule also block the bare mailbox and its other tags."""
+    _run_alembic("upgrade", "3c8d5e0f2a41")
+    _sql("DELETE FROM credit_transactions")
+    _sql("DELETE FROM users")
+    _sql("DELETE FROM registration_bonus_claims")
+    _sql(
+        "INSERT INTO users (id, email, password_hash, email_verified) VALUES "
+        "('00000000-0000-0000-0000-00000000000c', 'tagged+1@example.com', 'x', true)"
+    )
+    _sql(
+        "INSERT INTO credit_transactions (id, user_id, type, amount, balance_after) VALUES "
+        "(gen_random_uuid(), '00000000-0000-0000-0000-00000000000c', 'REGISTRATION_BONUS', 10, 10)"
+    )
+
+    _run_alembic("upgrade", "head")
+
+    claims = {row[0] for row in _sql("SELECT email_hash FROM registration_bonus_claims")}
+    assert bonus_claim_key("tagged@example.com") in claims
+    _sql("DELETE FROM credit_transactions")
+    _sql("DELETE FROM users")
