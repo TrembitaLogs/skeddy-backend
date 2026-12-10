@@ -22,6 +22,7 @@ from app.services.config_service import (
     get_registration_bonus_credits,
     get_ride_credit_tiers,
 )
+from app.services.email_service import mailbox_address
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +174,8 @@ async def charge_credits(
 
 
 def bonus_claim_key(email: str) -> str:
-    """SHA-256 of the normalized address: the registration-bonus claim key."""
-    return hashlib.sha256(email.strip().lower().encode()).hexdigest()
+    """SHA-256 of the mailbox address: the registration-bonus claim key."""
+    return hashlib.sha256(mailbox_address(email).encode()).hexdigest()
 
 
 async def claim_registration_bonus(db: AsyncSession, email: str) -> bool:

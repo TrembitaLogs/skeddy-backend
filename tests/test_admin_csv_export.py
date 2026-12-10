@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 import uuid
 
 import pytest
@@ -63,8 +64,12 @@ async def test_formula_after_a_separator_is_neutralised(token, delimiter):
     response = await PurchaseOrderAdmin().export_data([_order(token)], export_type="csv")
     body = b"".join([chunk async for chunk in response.body_iterator]).decode()
 
+    triggers = ("=", "+", "-", "@")
     cells = [cell for row in csv.reader(io.StringIO(body), delimiter=delimiter) for cell in row]
-    assert not [c for c in cells if c.lstrip(' "\t\r\n').startswith(("=", "+", "-", "@"))]
+    assert not [c for c in cells if c.lstrip(' "\t\r\n').startswith(triggers)]
+    # A sheet that ignores quotes and splits on every separator or line break.
+    pieces = re.split(r"[;\t\r\n]", body)
+    assert not [p for p in pieces if p.lstrip(' "').startswith(triggers)]
 
 
 def test_mid_cell_guard_leaves_plain_text_alone():

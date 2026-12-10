@@ -110,14 +110,21 @@ _MAIL_BUDGETS = {
 }
 
 
+def mailbox_address(email: str) -> str:
+    """The mailbox an address reaches: lowercased, with any +tag dropped.
+
+    Gmail dot variants are not merged.
+    """
+    local, at, domain = email.strip().lower().rpartition("@")
+    return local.split("+", 1)[0] + at + domain
+
+
 async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool:
     """Count this mail against the recipient's budget; True when it must not be sent.
 
     Fails open: a Redis outage must not block password-reset codes.
     """
-    # user+tag@ reaches user@'s mailbox, so it shares that budget.
-    local, at, domain = to_email.strip().lower().rpartition("@")
-    address = local.split("+", 1)[0] + at + domain
+    address = mailbox_address(to_email)
     try:
         for window, limit in _MAIL_BUDGETS[kind]:
             key = f"mail_budget:{kind}:{window}:{address}"

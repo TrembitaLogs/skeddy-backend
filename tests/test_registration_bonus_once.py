@@ -65,6 +65,17 @@ async def test_reregistering_a_deleted_email_gets_no_second_bonus(
     assert await _bonus_rows(db_session) == 1
 
 
+async def test_plus_tag_variants_share_one_bonus(app_client, fake_redis, db_session):
+    """me+1@ and me+2@ land in one mailbox, so verifying both pays the bonus once."""
+    first = await _register_and_verify(app_client, fake_redis, "me+1@example.com")
+    assert await _balance(db_session, first["user_id"]) > 0
+
+    second = await _register_and_verify(app_client, fake_redis, "Me+2@example.com")
+
+    assert await _balance(db_session, second["user_id"]) == 0
+    assert await _bonus_rows(db_session) == 1
+
+
 async def test_claim_stays_with_the_address_after_the_account_moves_away(
     app_client, fake_redis, db_session
 ):
