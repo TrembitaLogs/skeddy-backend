@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import hmac
 import logging
 from contextlib import asynccontextmanager
 
@@ -67,7 +68,7 @@ def init_sentry() -> bool:
         max_request_body_size="never",
         # Custom auth headers are not in the SDK's default sensitive list.
         event_scrubber=EventScrubber(
-            denylist=[*DEFAULT_DENYLIST, "x-admin-secret", "x-device-token"]
+            denylist=[*DEFAULT_DENYLIST, "x-admin-secret", "x-device-token", "x-health-token"]
         ),
     )
     return True
@@ -146,7 +147,6 @@ app.add_middleware(
         "X-Device-Token",
         "X-Language",
         "X-Request-ID",
-        "X-Admin-Secret",
     ],
 )
 app.add_middleware(
@@ -180,7 +180,7 @@ setup_rate_limiter(app)
 async def health_check(
     request: Request,
     response: Response,
-    x_admin_secret: str = Header("", alias="X-Admin-Secret"),
+    x_health_token: str = Header("", alias="X-Health-Token"),
 ):
     postgres_ok = False
     redis_ok = False
@@ -203,11 +203,9 @@ async def health_check(
 
     status = "ok" if postgres_ok and redis_ok else "degraded"
 
-    # Expose component-level details only when a valid admin secret header is provided
-    show_details = bool(
-        settings.ADMIN_SECRET_KEY
-        and x_admin_secret
-        and x_admin_secret == settings.ADMIN_SECRET_KEY
+    # Component details only for the monitoring token (never the admin session key).
+    show_details = bool(settings.HEALTH_DETAILS_TOKEN) and hmac.compare_digest(
+        x_health_token.encode(), settings.HEALTH_DETAILS_TOKEN.encode()
     )
     if show_details:
         return {

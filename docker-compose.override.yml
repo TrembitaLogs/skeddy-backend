@@ -13,6 +13,9 @@ services:
   app:
     ports:
       - "8000:8000"
+    environment:
+      # Settings default to production; local stack runs the dev checks.
+      ENVIRONMENT: dev
 
   # Backup service is prod-only — disable locally via an unused profile.
   # Run on demand with: docker compose --profile backup up -d backup

@@ -4,9 +4,9 @@
 from typing import ClassVar
 
 from markupsafe import Markup
-from sqladmin import ModelView
 from sqladmin.filters import AllUniqueStringValuesFilter, OperationColumnFilter
 
+from app.admin.csv_export import SafeCsvModelView
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.user import User
 
@@ -38,7 +38,7 @@ def _format_amount(model: object, name: str) -> Markup:
     return Markup(f"<span>{amount}</span>")
 
 
-class CreditTransactionAdmin(ModelView, model=CreditTransaction):
+class CreditTransactionAdmin(SafeCsvModelView, model=CreditTransaction):
     """Read-only admin view for credit transactions audit log.
 
     Displays all credit balance changes with filtering by type and date,

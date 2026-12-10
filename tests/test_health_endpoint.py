@@ -6,21 +6,23 @@ import pytest
 from app.middleware.rate_limiter import limiter
 
 HEALTH_URL = "/health"
-DETAIL_KEY = "test-admin-secret"
-HEALTH_DETAIL_HEADERS = {"X-Admin-Secret": DETAIL_KEY}
+DETAIL_KEY = "test-health-details-token"
+ADMIN_KEY = "test-admin-secret"
+HEALTH_DETAIL_HEADERS = {"X-Health-Token": DETAIL_KEY}
 
 
 @pytest.fixture(autouse=True)
 def _admin_secret(monkeypatch):
-    """Ensure ADMIN_SECRET_KEY is set for detail tests."""
+    """Give health details and admin sessions distinct secrets."""
     from app.config import settings
 
-    monkeypatch.setattr(settings, "ADMIN_SECRET_KEY", DETAIL_KEY)
+    monkeypatch.setattr(settings, "HEALTH_DETAILS_TOKEN", DETAIL_KEY)
+    monkeypatch.setattr(settings, "ADMIN_SECRET_KEY", ADMIN_KEY)
 
 
 @pytest.mark.asyncio
 async def test_health_returns_status_only_without_admin_header(app_client):
-    """GET /health without X-Admin-Secret header returns only status field."""
+    """GET /health without X-Health-Token header returns only status field."""
     response = await app_client.get(HEALTH_URL)
     assert response.status_code == 200
     data = response.json()
@@ -32,7 +34,7 @@ async def test_health_returns_status_only_without_admin_header(app_client):
 
 @pytest.mark.asyncio
 async def test_health_returns_full_json_with_admin_header(app_client):
-    """GET /health with X-Admin-Secret header returns status, postgres, redis fields."""
+    """GET /health with X-Health-Token header returns status, postgres, redis fields."""
     response = await app_client.get(HEALTH_URL, headers=HEALTH_DETAIL_HEADERS)
     assert response.status_code == 200
     data = response.json()
@@ -46,13 +48,31 @@ async def test_health_returns_full_json_with_admin_header(app_client):
 
 @pytest.mark.asyncio
 async def test_health_rejects_wrong_admin_header(app_client):
-    """GET /health with wrong X-Admin-Secret returns only status, no component details."""
-    response = await app_client.get(HEALTH_URL, headers={"X-Admin-Secret": "wrong-key"})
+    """GET /health with wrong X-Health-Token returns only status, no component details."""
+    response = await app_client.get(HEALTH_URL, headers={"X-Health-Token": "wrong-key"})
     assert response.status_code == 200
     data = response.json()
     assert "status" in data
     assert "postgres" not in data
     assert "redis" not in data
+
+
+@pytest.mark.asyncio
+async def test_health_admin_secret_gives_no_details(app_client):
+    """The admin session key must not double as the health token (old header or new)."""
+    for headers in ({"X-Admin-Secret": ADMIN_KEY}, {"X-Health-Token": ADMIN_KEY}):
+        data = (await app_client.get(HEALTH_URL, headers=headers)).json()
+        assert "postgres" not in data
+
+
+@pytest.mark.asyncio
+async def test_health_details_disabled_without_token(app_client, monkeypatch):
+    """With no HEALTH_DETAILS_TOKEN configured, an empty header must not unlock details."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "HEALTH_DETAILS_TOKEN", "")
+    data = (await app_client.get(HEALTH_URL, headers={"X-Health-Token": ""})).json()
+    assert "postgres" not in data
 
 
 @pytest.mark.asyncio
@@ -235,7 +255,7 @@ async def test_health_endpoint_rate_limited(app_client):
 
 @pytest.mark.asyncio
 async def test_health_detail_includes_rate_limiter_fallback_stats(app_client):
-    """GET /health with X-Admin-Secret header includes rate_limiter_fallback stats."""
+    """GET /health with X-Health-Token header includes rate_limiter_fallback stats."""
     response = await app_client.get(HEALTH_URL, headers=HEALTH_DETAIL_HEADERS)
     assert response.status_code == 200
     data = response.json()

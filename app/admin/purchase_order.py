@@ -4,9 +4,9 @@
 from typing import ClassVar
 
 from markupsafe import Markup
-from sqladmin import ModelView
 from sqladmin.filters import AllUniqueStringValuesFilter, OperationColumnFilter
 
+from app.admin.csv_export import SafeCsvModelView
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
 from app.models.user import User
 
@@ -28,7 +28,7 @@ def _format_status(model: object, name: str) -> Markup:
     return Markup(f'<span class="badge bg-{color}">{label}</span>')
 
 
-class PurchaseOrderAdmin(ModelView, model=PurchaseOrder):
+class PurchaseOrderAdmin(SafeCsvModelView, model=PurchaseOrder):
     """Read-only admin view for Google Play purchase orders.
 
     Displays all purchase verification records with filtering by status

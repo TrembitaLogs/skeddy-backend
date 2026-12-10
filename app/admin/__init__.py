@@ -29,7 +29,12 @@ from app.admin.views import (
 from app.config import settings
 from app.database import engine
 
-SWAGGER_UI_CDN = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5"
+# Exact version + SRI: the CDN cannot swap the JS that runs with an admin session.
+# To upgrade, take the file hashes from
+# https://data.jsdelivr.com/v1/packages/npm/swagger-ui-dist@<version>?structure=flat
+SWAGGER_UI_CDN = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0"
+SWAGGER_UI_CSS_SRI = "sha256-frn1oSXkvJs/C3GGm2bRo9fFAfly9T1E75HCrmxb2l4="
+SWAGGER_UI_JS_SRI = "sha256-sWTFoiU15A2uCMACcWdKZ+Q37BlQmMVfzt+P+sesPIg="
 
 
 class ApiDocsView(BaseView):
@@ -49,11 +54,13 @@ class ApiDocsView(BaseView):
             <html>
             <head>
                 <title>Skeddy API Docs</title>
-                <link rel="stylesheet" href="{SWAGGER_UI_CDN}/swagger-ui.css">
+                <link rel="stylesheet" href="{SWAGGER_UI_CDN}/swagger-ui.css"
+                    integrity="{SWAGGER_UI_CSS_SRI}" crossorigin="anonymous">
             </head>
             <body>
                 <div id="swagger-ui"></div>
-                <script src="{SWAGGER_UI_CDN}/swagger-ui-bundle.js"></script>
+                <script src="{SWAGGER_UI_CDN}/swagger-ui-bundle.js"
+                    integrity="{SWAGGER_UI_JS_SRI}" crossorigin="anonymous"></script>
                 <script>
                 SwaggerUIBundle({{
                     url: "/admin/api-openapi",

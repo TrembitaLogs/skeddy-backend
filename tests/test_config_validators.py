@@ -36,14 +36,15 @@ def test_empty_admin_password_allowed_in_dev():
     assert s.ADMIN_PASSWORD == ""
 
 
-def test_cors_localhost_http_allowed_in_production():
-    """Allow http:// for localhost / 127.0.0.1 dev frontends (any port).
+def test_cors_localhost_http_allowed_in_staging():
+    """Allow http:// for localhost / 127.0.0.1 dev frontends (any port) on the staging stack.
 
-    Real prod frontends still must use https://; only the loopback exception applies.
+    Real frontends still must use https://; only the loopback exception applies.
     """
     s = Settings(
         **{
             **_PROD_BASE,
+            "ENVIRONMENT": "staging",
             "CORS_ORIGINS": (
                 "https://app.skeddy.net,"
                 "http://localhost:3000,"
@@ -66,12 +67,56 @@ def test_cors_non_localhost_http_blocked_in_production():
         )
 
 
-def test_cors_localhost_without_port_allowed():
+def test_cors_localhost_without_port_allowed_in_staging():
     s = Settings(
         **{
             **_PROD_BASE,
+            "ENVIRONMENT": "staging",
             "CORS_ORIGINS": "https://app.skeddy.net,http://localhost,http://127.0.0.1",
         },
         ADMIN_PASSWORD="$2b$12$abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmno",
     )
     assert "localhost" in s.CORS_ORIGINS
+
+
+_PROD_READY = dict(
+    **_PROD_BASE,
+    ADMIN_PASSWORD="$2b$12$abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmno",
+)
+_DEV_BASE = {**_PROD_BASE, "ENVIRONMENT": "dev"}
+
+
+def test_environment_defaults_to_production(monkeypatch):
+    """A deploy that forgets ENVIRONMENT must get the production checks, not skip them."""
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    kwargs = {k: v for k, v in _PROD_READY.items() if k != "ENVIRONMENT"}
+
+    assert Settings(**kwargs).ENVIRONMENT == "production"
+
+
+@pytest.mark.parametrize("environment", ["dev", "production"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("JWT_SECRET", "your-super-secret-key-change-in-production"),
+        ("ADMIN_SECRET_KEY", "your-random-secret-key-for-sessions"),
+        ("ADMIN_SECRET_KEY", ""),
+        ("HEALTH_DETAILS_TOKEN", "your-random-health-details-token"),
+    ],
+)
+def test_placeholder_or_empty_secret_fails_in_every_environment(environment, field, value):
+    with pytest.raises(ValidationError, match=field):
+        Settings(**{**_PROD_READY, "ENVIRONMENT": environment, field: value})
+
+
+def test_health_details_token_is_optional():
+    assert Settings(**_DEV_BASE).HEALTH_DETAILS_TOKEN == ""
+
+
+@pytest.mark.parametrize(
+    "origin", ["http://localhost:5173", "http://127.0.0.1", "https://localhost:3000"]
+)
+def test_cors_localhost_rejected_in_production(origin):
+    """Production must not trust a page on the admin's own machine (CORS + admin CSRF check)."""
+    with pytest.raises(ValidationError, match="localhost"):
+        Settings(**{**_PROD_READY, "CORS_ORIGINS": f"https://app.skeddy.net,{origin}"})

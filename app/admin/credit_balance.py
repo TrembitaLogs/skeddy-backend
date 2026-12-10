@@ -5,7 +5,7 @@ import logging
 from typing import ClassVar
 
 from redis.exceptions import RedisError
-from sqladmin import ModelView, action, expose
+from sqladmin import action, expose
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import selectinload
@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
 import app.redis as redis_mod
+from app.admin.csv_export import SafeCsvModelView
 from app.database import AsyncSessionLocal
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import TransactionType
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("audit.admin")
 
 
-class CreditBalanceAdmin(ModelView, model=CreditBalance):
+class CreditBalanceAdmin(SafeCsvModelView, model=CreditBalance):
     """Admin view for CreditBalance model.
 
     Read-only list with custom 'Adjust Balance' action for manual

@@ -5,9 +5,15 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# http:// is allowed only for localhost / 127.0.0.1 dev frontends (any port).
-# Other http:// origins are blocked in production/staging — they signal a misconfig.
+# http:// is allowed only for localhost / 127.0.0.1 dev frontends (any port), and only
+# on staging; production rejects loopback origins. Other http:// origins are blocked.
 _LOCALHOST_HTTP_RE = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$")
+
+
+def _is_placeholder(secret: str) -> bool:
+    """True for the .env.example style values ("your-...", "...change-in-production")."""
+    lowered = secret.lower()
+    return lowered.startswith("your-") or "change" in lowered
 
 
 # Rides, transactions and accept failures older than this are deleted.
@@ -111,6 +117,8 @@ class Settings(BaseSettings):
     ADMIN_USERNAME: str = "admin"
     ADMIN_PASSWORD: str = ""  # bcrypt hash of admin password
     ADMIN_SECRET_KEY: str = ""
+    # Unlocks component details on GET /health (X-Health-Token header); empty disables them.
+    HEALTH_DETAILS_TOKEN: str = ""
     ADMIN_ALLOWED_IPS: str = (
         ""  # comma-separated IPs, e.g. "10.0.0.1,192.168.1.0/24"; empty = no restriction
     )
@@ -123,8 +131,9 @@ class Settings(BaseSettings):
     PORT: int = 8000
     DEBUG: bool = False
 
-    # Environment identifier (dev, staging, production)
-    ENVIRONMENT: str = "dev"
+    # Environment identifier (dev, staging, production). Defaults to production so a
+    # deploy that forgets it still gets the production checks below.
+    ENVIRONMENT: str = "production"
 
     # Public-facing API base URL used by Swagger UI as the OpenAPI `servers[0].url`.
     # When empty (dev default), Swagger UI falls back to the current host
@@ -137,16 +146,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _warn_missing_production_settings(self) -> "Settings":
-        """Log warnings for settings that should be set in production."""
+        """Reject unsafe settings; production/staging get the stricter checks."""
         _logger = logging.getLogger(__name__)
 
-        # JWT_SECRET safety checks (all environments)
-        _default_secret = "your-super-secret-key-change-in-production"
-        if _default_secret == self.JWT_SECRET or "change" in self.JWT_SECRET.lower():
-            _logger.warning(
-                "JWT_SECRET appears to be a default/placeholder value — "
-                "set a strong random secret before deploying"
-            )
+        # Secrets (all environments): a copied .env.example must not start the app.
+        if not self.ADMIN_SECRET_KEY:
+            raise ValueError("ADMIN_SECRET_KEY must be set (it signs admin session cookies)")
+        for name in ("JWT_SECRET", "ADMIN_SECRET_KEY", "HEALTH_DETAILS_TOKEN"):
+            if _is_placeholder(getattr(self, name)):
+                raise ValueError(
+                    f"{name} is a placeholder value; set a random secret "
+                    "(e.g. `openssl rand -hex 32`)"
+                )
 
         if self.ENVIRONMENT == "dev":
             return self
@@ -175,6 +186,17 @@ class Settings(BaseSettings):
                 "CORS_ORIGINS must use HTTPS in production/staging "
                 f"(http:// allowed only for localhost/127.0.0.1): {non_https}"
             )
+        if self.ENVIRONMENT == "production":
+            # Loopback origins are for frontend developers on the staging stack only.
+            loopback = [
+                o.strip()
+                for o in self.CORS_ORIGINS.split(",")
+                if urlsplit(o.strip()).hostname in ("localhost", "127.0.0.1")
+            ]
+            if loopback:
+                raise ValueError(
+                    f"CORS_ORIGINS must not include localhost in production: {loopback}"
+                )
         if not self.SENTRY_DSN:
             _logger.warning("SENTRY_DSN is not set — error tracking is disabled")
         return self

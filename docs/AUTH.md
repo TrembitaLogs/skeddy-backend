@@ -426,7 +426,7 @@ authentication additionally key on user ID for their per-user limit.
 | `GET  /health`            | 30/min   | IP       |
 
 `/health` is not an auth endpoint, but is listed here for completeness — the
-per-IP limit exists to deter `X-Admin-Secret` probing via timing differences
+per-IP limit exists to deter `X-Health-Token` probing via timing differences
 in the detailed response. The default unauthenticated response (`{"status":
 "ok"|"degraded"}`) is safe to expose to load balancers and uptime checks at a
 modest cadence.

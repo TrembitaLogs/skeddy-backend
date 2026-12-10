@@ -76,7 +76,7 @@ Each file is an `APIRouter` mounted under `/api/v1`. All routes receive the `syn
 | `rides.py` | `POST /rides` (create ride event), `GET /rides/events` (paginated event stream) |
 | `search.py` | `POST /search/start`, `POST /search/stop`, `GET /search/status`, `POST /search/device-override` |
 
-A separate `GET /health` route at the app root reports `{"status": "ok"|"degraded"}`, with component details exposed only when a valid `X-Admin-Secret` header is supplied. Rate-limited at 30 req/min per IP to deter `X-Admin-Secret` probing.
+A separate `GET /health` route at the app root reports `{"status": "ok"|"degraded"}`, with component details exposed only when the `X-Health-Token` header matches `HEALTH_DETAILS_TOKEN` (a monitoring token separate from `ADMIN_SECRET_KEY`; empty disables details). Rate-limited at 30 req/min per IP to deter token probing.
 
 ### `app/services/`
 
@@ -203,13 +203,15 @@ Full details deferred to `AUTH.md` (Task 16). Summary:
 ## Security
 
 - All secrets supplied via environment variables (see `.env.example`). Service account keys (Firebase, Google Play) mounted as files via Docker secrets; file path takes precedence over inline JSON env var.
-- Production startup rejects: non-HTTPS CORS origins, weak JWT secret (< 32 chars), missing `ADMIN_PASSWORD`, missing `ADMIN_SECRET_KEY`.
+- Startup rejects, in every environment: an empty `ADMIN_SECRET_KEY` and placeholder secrets (`your-...`, `...change...`) in `JWT_SECRET`, `ADMIN_SECRET_KEY`, `HEALTH_DETAILS_TOKEN`. `ENVIRONMENT` defaults to `production`; production/staging also reject non-HTTPS CORS origins (http:// only for localhost; production rejects localhost origins altogether, staging keeps them for frontend developers), weak JWT secret (< 32 chars), missing `ADMIN_PASSWORD`, `ADMIN_SECRET_KEY` < 32 chars.
 - HTTPS-only CORS in production/staging; validated at process startup by `Settings` model validator.
 - HSTS (2-year max-age, includeSubDomains), CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` on every response (see `app/middleware/security_headers.py`).
 - Admin panel: bcrypt password hash, IP allowlist (CIDR-based, `ADMIN_ALLOWED_IPS`), timing-safe username comparison to prevent enumeration.
 - Rate limiting: SlowAPI backed by Redis with automatic in-memory fallback (sliding window, configurable limits).
 - CSRF protection: origin-header check on state-mutating requests.
-- Health endpoint hides component detail unless valid `X-Admin-Secret` header is present.
+- Health endpoint hides component detail unless the `X-Health-Token` header matches `HEALTH_DETAILS_TOKEN`.
+- Admin CSV exports prefix text cells that start with `=`, `+`, `-`, `@`, tab or CR with `'` (`SafeCsvModelView`), so spreadsheets do not run them as formulas.
+- Admin Swagger UI loads a pinned `swagger-ui-dist` version with SRI hashes.
 
 ---
 
@@ -224,7 +226,7 @@ Full details deferred to `AUTH.md` (Task 16). Summary:
 
 ## Observability
 
-- **Error tracking:** Sentry with `FastApiIntegration`; enabled when `SENTRY_DSN` is set. Background task crashes reported via `task_supervisor.py`. Events carry no frame locals and no request bodies; `X-Admin-Secret` and `X-Device-Token` headers are scrubbed (see `init_sentry` in `app/main.py`).
+- **Error tracking:** Sentry with `FastApiIntegration`; enabled when `SENTRY_DSN` is set. Background task crashes reported via `task_supervisor.py`. Events carry no frame locals and no request bodies; `X-Admin-Secret`, `X-Health-Token` and `X-Device-Token` headers are scrubbed (see `init_sentry` in `app/main.py`).
 - **Structured logs:** `python-json-logger` produces JSON lines; `DEBUG` env var controls log level.
 - **Request correlation:** `RequestIdMiddleware` injects a UUID `X-Request-ID` on every request; included in log records for tracing.
 - **Health endpoint:** `GET /health` — returns `{"status": "ok"|"degraded"}` with optional per-component detail gated by admin secret. Rate-limited to 30 req/min per IP.
