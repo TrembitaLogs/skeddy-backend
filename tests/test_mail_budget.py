@@ -60,6 +60,15 @@ async def test_change_email_fan_in_is_capped(app_client):
     assert _sent_to(send, victim) == 5
 
 
+async def test_plus_tags_share_one_budget(fake_redis):
+    """Run-4 C1: user+1@ and user+2@ reach one mailbox, so they spend one budget."""
+    with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
+        for i in range(8):
+            await send_email_change_code(f"Victim3+{i}@example.org", "123456", redis=fake_redis)
+
+    assert send.await_count == 5
+
+
 async def test_daily_cap_holds_after_the_hourly_window(fake_redis):
     address = "daily@example.org"
     with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:

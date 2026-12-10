@@ -1,5 +1,6 @@
 """CSV export that cannot carry spreadsheet formulas to the admin who opens it."""
 
+import re
 from decimal import Decimal
 from typing import Any
 
@@ -10,6 +11,16 @@ from starlette.responses import StreamingResponse
 
 # A cell starting with one of these is run as a formula by Excel / Sheets / LibreOffice.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# A sheet that splits on ; or tab (common list separators) starts a new cell there,
+# quotes or not, so a formula mid-cell needs the same ' guard. Only whole runs of
+# gap characters match (lookbehind + possessive), which keeps the scan linear.
+_GAP_BEFORE_FORMULA = re.compile(r"(?<![\s\";])[\s\";]++(?=[=+\-@])")
+_SEPARATOR = re.compile(r"[;\t\r\n]")
+
+
+def _guard_split(match: re.Match[str]) -> str:
+    gap = match[0]
+    return gap + "'" if _SEPARATOR.search(gap) else gap
 
 
 def neutralise_cell(value: Any) -> str:
@@ -19,9 +30,10 @@ def neutralise_cell(value: Any) -> str:
     numbers (such as -10) are left as they are.
     """
     text = str(value)
-    if not isinstance(value, (int, float, Decimal)) and text.startswith(_FORMULA_PREFIXES):
-        return "'" + text
-    return text
+    if isinstance(value, (int, float, Decimal)):
+        return text
+    text = _GAP_BEFORE_FORMULA.sub(_guard_split, text)
+    return "'" + text if text.startswith(_FORMULA_PREFIXES) else text
 
 
 class SafeCsvModelView(ModelView):

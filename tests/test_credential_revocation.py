@@ -164,6 +164,51 @@ class TestPasswordChangeRevokesDeviceToken:
         await _assert_device_token_revoked(device_headers, db_session)
 
 
+async def _fcm_token(db_session, user_id: str) -> str | None:
+    db_session.expire_all()
+    user = (await db_session.execute(select(User).where(User.id == UUID(user_id)))).scalar_one()
+    return user.fcm_token
+
+
+async def _give_fcm_token(db_session, user_id: str) -> None:
+    user = (await db_session.execute(select(User).where(User.id == UUID(user_id)))).scalar_one()
+    user.fcm_token = "fcm-token-of-old-session"
+    await db_session.commit()
+
+
+class TestPasswordChangeClearsFcmToken:
+    """Run-4 C2: pushes must stop reaching the device that held the old password."""
+
+    async def test_change_password_clears_fcm_token(self, device_headers, db_session):
+        await _give_fcm_token(db_session, device_headers.user_id)
+
+        resp = await device_headers.client.post(
+            CHANGE_PASSWORD_URL,
+            json={"current_password": _PASSWORD, "new_password": _NEW_PASSWORD},
+            headers=device_headers.auth_headers,
+        )
+        assert resp.status_code == 200
+
+        assert await _fcm_token(db_session, device_headers.user_id) is None
+
+    async def test_reset_password_clears_fcm_token(self, device_headers, db_session, fake_redis):
+        await _give_fcm_token(db_session, device_headers.user_id)
+        code = "847291"
+        await fake_redis.setex(
+            "reset_code:fixture@example.com",
+            900,
+            json.dumps({"code_hash": hashlib.sha256(code.encode()).hexdigest(), "attempts": 0}),
+        )
+
+        resp = await device_headers.client.post(
+            RESET_PASSWORD_URL,
+            json={"email": "fixture@example.com", "code": code, "new_password": _NEW_PASSWORD},
+        )
+        assert resp.status_code == 200
+
+        assert await _fcm_token(db_session, device_headers.user_id) is None
+
+
 class TestAdminPasswordEditRevokes:
     """C2 + C10: a password set in the admin edit form ends every old credential."""
 

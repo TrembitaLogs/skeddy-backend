@@ -31,13 +31,21 @@ def _order(token: str) -> PurchaseOrder:
 
 
 @pytest.mark.parametrize(
-    "token",
-    ["=1+2", '+HYPERLINK("https://x.test","x")', "-2+3", "@SUM(1,1)", "\t=1", "\r=1"],
+    ("token", "expected"),
+    [
+        ("=1+2", "'=1+2"),
+        ('+HYPERLINK("https://x.test","x")', '\'+HYPERLINK("https://x.test","x")'),
+        ("-2+3", "'-2+3"),
+        ("@SUM(1,1)", "'@SUM(1,1)"),
+        # The tab or CR also splits the cell, so the formula after it gets its own '.
+        ("\t=1", "'\t'=1"),
+        ("\r=1", "'\r'=1"),
+    ],
 )
-async def test_formula_cells_are_neutralised(token):
+async def test_formula_cells_are_neutralised(token, expected):
     header, row = await _export_rows(PurchaseOrderAdmin(), [_order(token)])
 
-    assert row[header.index("purchase_token")] == "'" + token
+    assert row[header.index("purchase_token")] == expected
 
 
 async def test_plain_text_and_numbers_are_unchanged():
@@ -46,6 +54,34 @@ async def test_plain_text_and_numbers_are_unchanged():
     assert row[header.index("purchase_token")] == "abc-token"
     # Negative numbers are numbers, not formulas: keep them usable in the sheet.
     assert row[header.index("credits_amount")] == "-10"
+
+
+@pytest.mark.parametrize("token", ["tok;=2+5;x", "a\t=1+2", 'a;"=1+2"', "a; @SUM(1,1)", "a\n-2+3"])
+@pytest.mark.parametrize("delimiter", [";", "\t"])
+async def test_formula_after_a_separator_is_neutralised(token, delimiter):
+    """Run-4: a sheet that splits on ; or tab must not find a formula mid-cell."""
+    response = await PurchaseOrderAdmin().export_data([_order(token)], export_type="csv")
+    body = b"".join([chunk async for chunk in response.body_iterator]).decode()
+
+    cells = [cell for row in csv.reader(io.StringIO(body), delimiter=delimiter) for cell in row]
+    assert not [c for c in cells if c.lstrip(' "\t\r\n').startswith(("=", "+", "-", "@"))]
+
+
+def test_mid_cell_guard_leaves_plain_text_alone():
+    from app.admin.csv_export import neutralise_cell
+
+    assert neutralise_cell("a -b, c =d") == "a -b, c =d"
+    assert neutralise_cell(" =1") == " =1"
+
+
+def test_long_separator_runs_are_scanned_in_linear_time():
+    import time
+
+    from app.admin.csv_export import neutralise_cell
+
+    start = time.monotonic()
+    neutralise_cell("\t" * 200_000 + "x")
+    assert time.monotonic() - start < 1
 
 
 def _all_subclasses(cls: type) -> list[type]:

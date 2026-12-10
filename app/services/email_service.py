@@ -115,7 +115,9 @@ async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool
 
     Fails open: a Redis outage must not block password-reset codes.
     """
-    address = to_email.strip().lower()
+    # user+tag@ reaches user@'s mailbox, so it shares that budget.
+    local, at, domain = to_email.strip().lower().rpartition("@")
+    address = local.split("+", 1)[0] + at + domain
     try:
         for window, limit in _MAIL_BUDGETS[kind]:
             key = f"mail_budget:{kind}:{window}:{address}"
