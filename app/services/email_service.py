@@ -110,13 +110,20 @@ _MAIL_BUDGETS = {
 }
 
 
+_GMAIL_DOMAINS = ("gmail.com", "googlemail.com")
+
+
 def mailbox_address(email: str) -> str:
     """The mailbox an address reaches: lowercased, with any +tag dropped.
 
-    Gmail dot variants are not merged.
+    Gmail ignores dots in the local part, and googlemail.com is the same service.
+    The backfill migration 4d9e6f1a3b52 mirrors this in SQL: change both together.
     """
     local, at, domain = email.strip().lower().rpartition("@")
-    return local.split("+", 1)[0] + at + domain
+    local = local.split("+", 1)[0]
+    if at and domain in _GMAIL_DOMAINS:
+        return local.replace(".", "") + "@gmail.com"
+    return local + at + domain
 
 
 async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool:

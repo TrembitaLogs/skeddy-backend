@@ -76,6 +76,16 @@ async def test_plus_tag_variants_share_one_bonus(app_client, fake_redis, db_sess
     assert await _bonus_rows(db_session) == 1
 
 
+async def test_gmail_dot_variants_share_one_bonus(app_client, fake_redis, db_session):
+    first = await _register_and_verify(app_client, fake_redis, "farmer@gmail.com")
+    assert await _balance(db_session, first["user_id"]) > 0
+
+    second = await _register_and_verify(app_client, fake_redis, "f.a.rmer@googlemail.com")
+
+    assert await _balance(db_session, second["user_id"]) == 0
+    assert await _bonus_rows(db_session) == 1
+
+
 async def test_claim_stays_with_the_address_after_the_account_moves_away(
     app_client, fake_redis, db_session
 ):

@@ -1,4 +1,4 @@
-"""registration bonus claims also keyed on the mailbox (+tag dropped)
+"""registration bonus claims also keyed on the mailbox (+tag and Gmail dots dropped)
 
 Revision ID: 4d9e6f1a3b52
 Revises: 3c8d5e0f2a41
@@ -18,19 +18,32 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # The claim key now drops the +tag (app.services.email_service.mailbox_address).
-    # Add that key for live accounts that already got the bonus, so a +tag claim
-    # made before the change still blocks the bare mailbox. The regex mirrors
-    # mailbox_address: cut the local part at its first '+', keep the last '@' on.
+    # The claim key is now the mailbox (app.services.email_service.mailbox_address):
+    # +tag dropped, and for gmail.com / googlemail.com dots dropped and the domain
+    # set to gmail.com. Add that key for live accounts that already got the bonus,
+    # so a claim made before the change still blocks the other addresses of that
+    # mailbox. Addresses split at their last '@', as rpartition does.
     op.execute(
         r"""
         INSERT INTO registration_bonus_claims (email_hash)
         SELECT DISTINCT encode(sha256(convert_to(
-            regexp_replace(lower(trim(u.email)), '^([^+]*)\+.*@([^@]*)$', '\1@\2'),
-            'UTF8')), 'hex')
-        FROM credit_transactions ct
-        JOIN users u ON u.id = ct.user_id
-        WHERE ct.type = 'REGISTRATION_BONUS'
+            CASE
+                WHEN dom IS NULL THEN e
+                WHEN dom IN ('gmail.com', 'googlemail.com')
+                    THEN replace(loc, '.', '') || '@gmail.com'
+                ELSE loc || '@' || dom
+            END, 'UTF8')), 'hex')
+        FROM (
+            SELECT e,
+                   substring(e FROM '@([^@]*)$') AS dom,
+                   split_part(substring(e FROM '^(.*)@[^@]*$'), '+', 1) AS loc
+            FROM (
+                SELECT lower(trim(u.email)) AS e
+                FROM credit_transactions ct
+                JOIN users u ON u.id = ct.user_id
+                WHERE ct.type = 'REGISTRATION_BONUS'
+            ) AS holders
+        ) AS parts
         ON CONFLICT DO NOTHING
         """
     )

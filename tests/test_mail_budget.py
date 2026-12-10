@@ -69,6 +69,24 @@ async def test_plus_tags_share_one_budget(fake_redis):
     assert send.await_count == 5
 
 
+async def test_gmail_dot_variants_share_one_budget(fake_redis):
+    """Gmail ignores dots and googlemail.com is the same service: one mailbox, one budget."""
+    variants = ["v.ictim4", "vi.ctim4", "vic.tim4", "victim4", "v.i.ctim4", "victim.4"]
+    with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
+        for i, local in enumerate(variants):
+            domain = "googlemail.com" if i % 2 else "gmail.com"
+            await send_email_change_code(f"{local}@{domain}", "123456", redis=fake_redis)
+
+    assert send.await_count == 5
+
+
+def test_dots_are_kept_outside_gmail():
+    from app.services.email_service import mailbox_address
+
+    assert mailbox_address("First.Last+x@Example.com") == "first.last@example.com"
+    assert mailbox_address("f.l+x@GoogleMail.com") == "fl@gmail.com"
+
+
 async def test_daily_cap_holds_after_the_hourly_window(fake_redis):
     address = "daily@example.org"
     with patch("app.services.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
