@@ -63,3 +63,21 @@ def test_every_exporting_admin_view_is_safe():
 
     assert len(views) > 5, "admin views not found"
     assert [cls.__name__ for cls in views if not issubclass(cls, SafeCsvModelView)] == []
+
+
+class _Related:
+    """Stands in for a relationship / enum value whose str() is user-controlled."""
+
+    def __str__(self) -> str:
+        return '=HYPERLINK("https://x.test")'
+
+
+def test_non_text_values_are_neutralised_by_their_str():
+    from decimal import Decimal
+
+    from app.admin.csv_export import neutralise_cell
+
+    assert neutralise_cell(_Related()) == "'" + str(_Related())
+    assert neutralise_cell(-10) == "-10"
+    assert neutralise_cell(Decimal("-1.5")) == "-1.5"
+    assert neutralise_cell(-0.5) == "-0.5"

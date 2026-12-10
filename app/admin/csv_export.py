@@ -1,5 +1,6 @@
 """CSV export that cannot carry spreadsheet formulas to the admin who opens it."""
 
+from decimal import Decimal
 from typing import Any
 
 from sqladmin import ModelView
@@ -12,13 +13,15 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def neutralise_cell(value: Any) -> str:
-    """Prefix text cells that start like a formula with ' (OWASP CSV injection advice).
+    """Prefix cells that start like a formula with ' (OWASP CSV injection advice).
 
-    Only str values are touched: numbers such as -10 stay numbers.
+    Checks str(value), so related objects and enums are covered too; only real
+    numbers (such as -10) are left as they are.
     """
-    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
-        return "'" + value
-    return str(value)
+    text = str(value)
+    if not isinstance(value, (int, float, Decimal)) and text.startswith(_FORMULA_PREFIXES):
+        return "'" + text
+    return text
 
 
 class SafeCsvModelView(ModelView):
