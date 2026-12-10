@@ -23,6 +23,9 @@ def upgrade() -> None:
     # set to gmail.com. Add that key for live accounts that already got the bonus,
     # so a claim made before the change still blocks the other addresses of that
     # mailbox. Addresses split at their last '@', as rpartition does.
+    # Limits: the key comes from the current email, so an address changed after
+    # the bonus is not re-keyed; and Postgres lower()/trim() match Python only
+    # for ASCII, so a non-ASCII address may get a key the app never computes.
     op.execute(
         r"""
         INSERT INTO registration_bonus_claims (email_hash)

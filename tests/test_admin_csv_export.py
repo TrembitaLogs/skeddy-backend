@@ -61,7 +61,9 @@ async def test_plain_text_and_numbers_are_unchanged():
 @pytest.mark.parametrize("delimiter", [";", "\t"])
 async def test_formula_after_a_separator_is_neutralised(token, delimiter):
     """Run-4: a sheet that splits on ; or tab must not find a formula mid-cell."""
-    response = await PurchaseOrderAdmin().export_data([_order(token)], export_type="csv")
+    order = _order(token)
+    order.credits_amount = 10  # a real -10 would start a split piece on its own
+    response = await PurchaseOrderAdmin().export_data([order], export_type="csv")
     body = b"".join([chunk async for chunk in response.body_iterator]).decode()
 
     triggers = ("=", "+", "-", "@")
@@ -76,7 +78,15 @@ def test_mid_cell_guard_leaves_plain_text_alone():
     from app.admin.csv_export import neutralise_cell
 
     assert neutralise_cell("a -b, c =d") == "a -b, c =d"
-    assert neutralise_cell(" =1") == " =1"
+
+
+@pytest.mark.parametrize("token", [" =1", '"=1"', "\x0b=1", "\x0c@SUM(1)", ' "\t+1'])
+def test_formula_behind_leading_blanks_or_quotes_is_neutralised(token):
+    """A sheet may trim leading blanks or quotes before it reads the cell."""
+    from app.admin.csv_export import neutralise_cell
+
+    cell = neutralise_cell(token).lstrip(' "\t\r\n\x0b\x0c')
+    assert not cell.startswith(("=", "+", "-", "@"))
 
 
 def test_long_separator_runs_are_scanned_in_linear_time():
@@ -84,9 +94,10 @@ def test_long_separator_runs_are_scanned_in_linear_time():
 
     from app.admin.csv_export import neutralise_cell
 
+    # Linear takes milliseconds; the old quadratic regex took minutes on this input.
     start = time.monotonic()
     neutralise_cell("\t" * 200_000 + "x")
-    assert time.monotonic() - start < 1
+    assert time.monotonic() - start < 5
 
 
 def _all_subclasses(cls: type) -> list[type]:

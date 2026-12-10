@@ -117,6 +117,8 @@ def mailbox_address(email: str) -> str:
     """The mailbox an address reaches: lowercased, with any +tag dropped.
 
     Gmail ignores dots in the local part, and googlemail.com is the same service.
+    A heuristic, not a guaranteed identity: on a server without subaddressing,
+    ann+a@ and ann+b@ are two mailboxes and now share one budget and one bonus.
     The backfill migration 4d9e6f1a3b52 mirrors this in SQL: change both together.
     """
     local, at, domain = email.strip().lower().rpartition("@")

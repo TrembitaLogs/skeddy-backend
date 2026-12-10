@@ -93,14 +93,25 @@ Max attempts: `VERIFY_CODE_MAX_ATTEMPTS = 5`. Sending a new code (via
 Registration bonus credits are still granted atomically on first successful
 verification, and `POST /search/start` still requires a verified email.
 
-The bonus is granted once per email address for the lifetime of the system:
-`claim_registration_bonus` inserts SHA-256 of the lowercased, trimmed address
-into `registration_bonus_claims` (no FK to `users`) and grants the bonus only
-when that insert creates the row. Deleting the account and registering the same
-address again does not reset the claim.
+The bonus is granted once per mailbox for the lifetime of the system:
+`claim_registration_bonus` inserts SHA-256 of `mailbox_address(email)` into
+`registration_bonus_claims` (no FK to `users`) and grants the bonus only when
+that insert creates the row. `mailbox_address` lowercases and trims the
+address, drops a `+tag` from the local part and, for `gmail.com` and
+`googlemail.com`, drops dots and maps the domain to `gmail.com`; so
+`m.e+1@googlemail.com` and `me@gmail.com` share one claim. Deleting the account
+and registering again does not reset the claim.
+
+Claims made before the mailbox key used SHA-256 of the lowercased, trimmed
+address. Migration `4d9e6f1a3b52` adds the mailbox key for live accounts that
+got the bonus, and `claim_registration_bonus` also refuses when the old key of
+the exact address is claimed. A deleted account kept only the old hash, so
+other variants of its mailbox (another tag, other dots) can still claim once.
 
 **Mail budget**: mail that a stranger can aim at any address counts against the
-recipient address, in Redis (`mail_budget:{kind}:{window}:{address}`). Kinds
+recipient mailbox, in Redis (`mail_budget:{kind}:{window}:{address}`, where
+`address` is `mailbox_address(to_email)`, so `+tag` and Gmail dot variants share
+one budget). Kinds
 have separate counters, so a flood of one cannot block another:
 `unsolicited` (the welcome mail from `/register` and the code from
 `/change-email`): 5 per hour, 10 per day; `verification` (codes from
@@ -281,7 +292,8 @@ User edit form. In one transaction it:
 
 1. takes `SELECT ... FOR UPDATE` on the user row (`lock_user_row`);
 2. sets `password_hash` and `password_changed_at = now()` (taken after the lock);
-3. deletes the user's refresh tokens, Search `paired_devices` row and
+3. clears `fcm_token`, so pushes stop until the Main App registers again;
+4. deletes the user's refresh tokens, Search `paired_devices` row and
    `accept_failures`.
 
 The caller commits. The Search App then gets `401 INVALID_DEVICE_TOKEN` and

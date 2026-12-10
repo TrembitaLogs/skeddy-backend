@@ -12,15 +12,16 @@ from starlette.responses import StreamingResponse
 # A cell starting with one of these is run as a formula by Excel / Sheets / LibreOffice.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 # A sheet that splits on ; or tab (common list separators) starts a new cell there,
-# quotes or not, so a formula mid-cell needs the same ' guard. Only whole runs of
-# gap characters match (lookbehind + possessive), which keeps the scan linear.
+# quotes or not, so a formula mid-cell needs the same ' guard. So does one behind
+# leading blanks or quotes, which a sheet may trim. Only whole runs of gap
+# characters match (lookbehind + possessive), which keeps the scan linear.
 _GAP_BEFORE_FORMULA = re.compile(r"(?<![\s\";])[\s\";]++(?=[=+\-@])")
 _SEPARATOR = re.compile(r"[;\t\r\n]")
 
 
 def _guard_split(match: re.Match[str]) -> str:
     gap = match[0]
-    return gap + "'" if _SEPARATOR.search(gap) else gap
+    return gap + "'" if match.start() == 0 or _SEPARATOR.search(gap) else gap
 
 
 def neutralise_cell(value: Any) -> str:
