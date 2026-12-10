@@ -1,11 +1,14 @@
 """The registration bonus goes to a verified email address once, across account deletions."""
 
+import hashlib
 from uuid import UUID
 
+import pytest
 from sqlalchemy import func, select
 
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
+from app.models.registration_bonus_claim import RegistrationBonusClaim
 from app.services.auth_service import store_verify_code
 
 _PASSWORD = "securePass1"
@@ -84,6 +87,21 @@ async def test_gmail_dot_variants_share_one_bonus(app_client, fake_redis, db_ses
 
     assert await _balance(db_session, second["user_id"]) == 0
     assert await _bonus_rows(db_session) == 1
+
+
+@pytest.mark.parametrize("email", ["d.ots@gmail.com", "me+1@example.com"])
+async def test_claim_under_the_pre_mailbox_key_still_blocks_its_address(
+    app_client, fake_redis, db_session, email
+):
+    """A deleted account left only the old key (address lowercased, nothing dropped)."""
+    old_key = hashlib.sha256(email.encode()).hexdigest()
+    db_session.add(RegistrationBonusClaim(email_hash=old_key))
+    await db_session.commit()
+
+    account = await _register_and_verify(app_client, fake_redis, email)
+
+    assert await _balance(db_session, account["user_id"]) == 0
+    assert await _bonus_rows(db_session) == 0
 
 
 async def test_claim_stays_with_the_address_after_the_account_moves_away(

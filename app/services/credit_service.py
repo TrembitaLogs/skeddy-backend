@@ -181,9 +181,20 @@ def bonus_claim_key(email: str) -> str:
 async def claim_registration_bonus(db: AsyncSession, email: str) -> bool:
     """Record that this address got the registration bonus. Does NOT commit.
 
-    Returns True only for the first claim of the address, ever: the claim has no
+    Returns True only for the first claim of the mailbox, ever: the claim has no
     FK to users, so deleting the account and registering again does not reset it.
+    Claims made before the mailbox key keep the old key (address lowercased,
+    nothing dropped), and a deleted account cannot be re-keyed, so that key
+    still blocks its exact address.
     """
+    legacy_key = hashlib.sha256(email.strip().lower().encode()).hexdigest()
+    legacy_claim = await db.scalar(
+        select(RegistrationBonusClaim.email_hash).where(
+            RegistrationBonusClaim.email_hash == legacy_key
+        )
+    )
+    if legacy_claim is not None:
+        return False
     result = await db.execute(
         pg_insert(RegistrationBonusClaim)
         .values(email_hash=bonus_claim_key(email))
