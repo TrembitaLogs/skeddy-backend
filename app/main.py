@@ -30,6 +30,7 @@ from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.redis import close_redis, init_redis
 from app.routers.auth import router as auth_router
 from app.routers.credits import router as credits_router
+from app.routers.demo import router as demo_router
 from app.routers.fcm import router as fcm_router
 from app.routers.filters import router as filters_router
 from app.routers.ping import router as ping_router
@@ -221,6 +222,7 @@ v1_router = APIRouter(dependencies=[Depends(sync_language_dependency)])
 v1_router.include_router(auth_router)
 v1_router.include_router(profile_router)
 v1_router.include_router(credits_router)
+v1_router.include_router(demo_router)
 v1_router.include_router(fcm_router)
 v1_router.include_router(filters_router)
 v1_router.include_router(ping_router)
