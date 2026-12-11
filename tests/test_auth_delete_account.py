@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -5,6 +7,7 @@ from sqlalchemy import select
 from app.models.accept_failure import AcceptFailure
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
+from app.models.manual_ride import ManualRide
 from app.models.paired_device import PairedDevice
 from app.models.purchase_order import PurchaseOrder
 from app.models.refresh_token import RefreshToken
@@ -109,7 +112,7 @@ async def test_delete_account_removes_user_from_db(app_client, db_session):
 
 
 async def test_delete_account_cascades_all_related_data(app_client, db_session):
-    """After deletion, ALL related records across all 9 child tables are removed."""
+    """After deletion, ALL related records across all 10 child tables are removed."""
     reg = await _register_and_get_tokens(app_client, email="del-cascade@example.com")
     user_id = UUID(reg["user_id"])
 
@@ -155,6 +158,16 @@ async def test_delete_account_cascades_all_related_data(app_client, db_session):
         credits_amount=50,
     )
     db_session.add(purchase)
+    db_session.add(
+        ManualRide(
+            user_id=user_id,
+            pickup_time=datetime(2026, 12, 1, 15, 0, tzinfo=UTC),
+            online_time=datetime(2026, 12, 1, 14, 30, tzinfo=UTC),
+            pickup_address="1 Cascade St",
+            dropoff_address="2 Cascade Ave",
+            cost=Decimal("12.50"),
+        )
+    )
     await db_session.flush()
 
     # Confirm billing records exist before deletion
@@ -191,6 +204,9 @@ async def test_delete_account_cascades_all_related_data(app_client, db_session):
 
     rides = await db_session.execute(select(Ride).where(Ride.user_id == user_id))
     assert rides.scalars().all() == []
+
+    manual = await db_session.execute(select(ManualRide).where(ManualRide.user_id == user_id))
+    assert manual.scalars().all() == []
 
     failures = await db_session.execute(
         select(AcceptFailure).where(AcceptFailure.user_id == user_id)

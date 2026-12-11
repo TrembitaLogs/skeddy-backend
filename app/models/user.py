@@ -65,6 +65,10 @@ class User(Base):
         "CreditTransaction", back_populates="user", passive_deletes=True
     )
     purchase_orders = relationship("PurchaseOrder", back_populates="user", passive_deletes=True)
+    # The FK's ON DELETE CASCADE removes them; the ORM does not load them on delete.
+    manual_rides = relationship(
+        "ManualRide", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
 
     def __str__(self) -> str:
         return self.email

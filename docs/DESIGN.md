@@ -74,6 +74,7 @@ Each file is an `APIRouter` mounted under `/api/v1`. All routes receive the `syn
 | `ping.py` | `POST /ping` (Search App heartbeat; triggers ride verification) |
 | `profile.py` | `PATCH /profile` (update phone, timezone, etc.) |
 | `rides.py` | `POST /rides` (create ride event), `GET /rides/events` (paginated event stream) |
+| `demo.py` | `POST /demo/rides` (log a ride by hand in `manual_rides`: no credits, no verification), `GET /demo/rides` (every user's manual rides) |
 | `search.py` | `POST /search/start`, `POST /search/stop`, `GET /search/status`, `POST /search/device-override` |
 
 A separate `GET /health` route at the app root reports `{"status": "ok"|"degraded"}`, with component details exposed only when the `X-Health-Token` header matches `HEALTH_DETAILS_TOKEN` (a monitoring token separate from `ADMIN_SECRET_KEY`; empty disables details). Rate-limited at 30 req/min per IP to deter token probing.
@@ -111,6 +112,7 @@ SQLAlchemy 2.x declarative models. All primary keys are UUID.
 | `CreditBalance` | Denormalized credit balance per user (one-to-one); non-negative enforced by DB constraint |
 | `CreditTransaction` | Append-only ledger: `PURCHASE`, `RIDE_CHARGE`, `REFUND`, `ADMIN_ADJUSTMENT`; `reference_id` FK to Ride |
 | `PurchaseOrder` | Google Play order lifecycle: PENDING → CONSUMED → VERIFIED (or FAILED); deduplication via `order_id` |
+| `ManualRide` | Ride a driver logs by hand via `/demo/rides`: pickup/online time, addresses, cost, currency; no credits, no verification |
 | `AcceptFailure` | Tracks repeated failed ride-accept events for a user (penalty input for clustering) |
 | `AppConfig` | Key-value config table for runtime-tunable settings (e.g. clustering parameters) |
 | `EmailTemplate` | DB-stored email templates rendered for verification/reset/welcome emails |
