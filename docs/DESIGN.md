@@ -112,6 +112,7 @@ SQLAlchemy 2.x declarative models. All primary keys are UUID.
 | `CreditBalance` | Denormalized credit balance per user (one-to-one); non-negative enforced by DB constraint |
 | `CreditTransaction` | Append-only ledger: `PURCHASE`, `RIDE_CHARGE`, `REFUND`, `ADMIN_ADJUSTMENT`; `reference_id` FK to Ride |
 | `PurchaseOrder` | Google Play order lifecycle: PENDING → CONSUMED → VERIFIED (or FAILED); deduplication via `order_id` |
+| `ManualRide` | Ride a driver logs by hand via `/demo/rides`: pickup/online time, addresses, cost, currency; no credits, no verification |
 | `AcceptFailure` | Tracks repeated failed ride-accept events for a user (penalty input for clustering) |
 | `AppConfig` | Key-value config table for runtime-tunable settings (e.g. clustering parameters) |
 | `EmailTemplate` | DB-stored email templates rendered for verification/reset/welcome emails |

@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, func
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
@@ -31,8 +31,12 @@ class ManualRide(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+    user = relationship("User", back_populates="manual_rides")
+
     __table_args__ = (
         # Account deletion cascades through user_id.
         Index("idx_manual_rides_user_id", "user_id"),
+        # GET /demo/rides lists every user's rides by pickup time.
+        Index("idx_manual_rides_pickup_time", pickup_time.desc()),
         CheckConstraint("cost > 0", name="ck_manual_rides_cost_positive"),
     )

@@ -42,8 +42,10 @@ def upgrade() -> None:
         sa.CheckConstraint("cost > 0", name="ck_manual_rides_cost_positive"),
     )
     op.create_index("idx_manual_rides_user_id", "manual_rides", ["user_id"])
+    op.create_index("idx_manual_rides_pickup_time", "manual_rides", [sa.text("pickup_time DESC")])
 
 
 def downgrade() -> None:
+    op.drop_index("idx_manual_rides_pickup_time", table_name="manual_rides")
     op.drop_index("idx_manual_rides_user_id", table_name="manual_rides")
     op.drop_table("manual_rides")

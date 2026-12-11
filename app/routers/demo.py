@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import select
@@ -18,8 +18,6 @@ from app.schemas.manual_rides import (
 )
 
 router = APIRouter(prefix="/demo", tags=["demo"])
-
-ONLINE_BEFORE_PICKUP = timedelta(minutes=30)
 
 
 @router.post(
@@ -45,16 +43,11 @@ async def add_manual_ride(
     db: AsyncSession = Depends(get_db),
 ):
     """Log a ride by hand. No credits, no verification."""
-    pickup_time = datetime.fromtimestamp(body.pickup_time, UTC)
-    online_time = (
-        datetime.fromtimestamp(body.online_time, UTC)
-        if body.online_time is not None
-        else pickup_time - ONLINE_BEFORE_PICKUP
-    )
+    assert body.online_time is not None  # filled in by the request validator
     ride = ManualRide(
         user_id=current_user.id,
-        pickup_time=pickup_time,
-        online_time=online_time,
+        pickup_time=datetime.fromtimestamp(body.pickup_time, UTC),
+        online_time=datetime.fromtimestamp(body.online_time, UTC),
         pickup_address=body.pickup_address,
         dropoff_address=body.dropoff_address,
         cost=body.cost,

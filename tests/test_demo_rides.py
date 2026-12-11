@@ -74,6 +74,10 @@ class TestAddManualRide:
         ride = await _add(authenticated_client, online_time=PICKUP_TS - 7200)
         assert ride["online_time"] == PICKUP_TS - 7200
 
+    async def test_online_time_equal_to_pickup_is_allowed(self, authenticated_client):
+        ride = await _add(authenticated_client, online_time=PICKUP_TS)
+        assert ride["online_time"] == PICKUP_TS
+
     async def test_stores_owner_and_currency(self, authenticated_client, db_session):
         ac = authenticated_client
         await ac.client.post(URL, json=_body(currency="EUR"), headers=ac.headers)
@@ -127,6 +131,8 @@ class TestAddManualRide:
             {"pickup_time": -1},
             {"pickup_time": 10**12},
             {"online_time": 10**12},
+            {"online_time": PICKUP_TS + 1},
+            {"pickup_time": 1799},
             {"pickup_address": "   "},
             {"dropoff_address": "x" * 256},
             {"pickup_address": "a\x00b"},
