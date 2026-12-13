@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from firebase_admin import exceptions as firebase_exceptions
 from redis.exceptions import RedisError
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.orm import joinedload
 
 import app.redis as redis_mod
@@ -208,7 +208,7 @@ async def check_device_health() -> None:
                             device.device_id,
                             device.user_id,
                         )
-        except (OperationalError, RedisError, firebase_exceptions.FirebaseError):
+        except (InterfaceError, OperationalError, RedisError, firebase_exceptions.FirebaseError):
             logger.exception("Health check error")
 
         await asyncio.sleep(interval)

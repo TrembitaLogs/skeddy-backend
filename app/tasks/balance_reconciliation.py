@@ -18,7 +18,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
@@ -321,7 +321,7 @@ async def run_balance_reconciliation() -> None:
                                 if not matched:
                                     mismatch_count += 1
                                 await reconcile_ride_credits(user_id, db)
-                        except (OperationalError, RedisError):
+                        except (InterfaceError, OperationalError, RedisError):
                             logger.exception(
                                 "Balance reconciliation error for user %s",
                                 user_id,
@@ -340,7 +340,7 @@ async def run_balance_reconciliation() -> None:
             if force_full:
                 await mark_full_run(_redis)
 
-        except (OperationalError, RedisError, OSError):
+        except (InterfaceError, OperationalError, RedisError, OSError):
             logger.exception("Balance reconciliation task error")
 
         await asyncio.sleep(RECONCILIATION_INTERVAL_SECONDS)
