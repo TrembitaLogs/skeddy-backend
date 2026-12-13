@@ -98,10 +98,28 @@ async def test_error_raised_while_cancelling_does_not_restart():
         except asyncio.CancelledError:
             raise RuntimeError("cannot call Transaction.rollback(): connection is closed")
 
-    with patch(f"{SUPERVISOR}.sentry_sdk"):
+    with patch(f"{SUPERVISOR}.sentry_sdk") as mock_sentry:
         task = supervise(fails_on_cancel, name="test-task")
         await asyncio.sleep(0)
         task.cancel()
         await asyncio.wait_for(task, timeout=1)
 
     assert calls == 1
+    mock_sentry.capture_exception.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_backoff_ends_the_task():
+    """A deploy during a DB outage cancels the task while it waits to restart."""
+    loop_function = AsyncMock(side_effect=OSError("db down"))
+
+    with patch(f"{SUPERVISOR}.sentry_sdk"):
+        task = supervise(loop_function, name="test-task")
+        for _ in range(3):  # crash, then enter the real 30 s backoff sleep
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1)
+
+    assert loop_function.await_count == 1
+    assert task.cancelled()

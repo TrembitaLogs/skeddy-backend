@@ -167,7 +167,7 @@ FastAPI dependency providers injected via `Depends()`.
 
 | File | Purpose |
 |---|---|
-| `task_supervisor.py` | `supervise(coro, name=...)` wraps `asyncio.create_task`; attaches a done-callback that logs ERROR and calls `sentry_sdk.capture_exception` on unexpected task exit; treats cancellation as normal shutdown |
+| `task_supervisor.py` | `supervise(loop_function, name=...)` runs `loop_function()` in an `asyncio` task. Pass the function, not a coroutine. On any `Exception` it logs ERROR, calls `sentry_sdk.capture_exception` and restarts the loop after 30 s, doubling up to 300 s (reset after a run longer than 300 s). Cancellation stops the task without a restart or a Sentry event, also when the cancel surfaces as another error |
 | `service_account.py` | `load_service_account_credentials(...)` loads a service-account JSON from file path (preferred) or inline JSON env var; used by Firebase and Google Play initializers |
 | `codes.py` | Verification/reset code generation helpers |
 | `pagination.py` | Cursor-based pagination utilities for ride events |

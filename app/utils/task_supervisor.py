@@ -19,7 +19,12 @@ logger = logging.getLogger(__name__)
 
 RESTART_DELAY_MIN_SECONDS = 30
 RESTART_DELAY_MAX_SECONDS = 300
-_now = time.monotonic  # patched in tests
+# A run longer than this counts as healthy: the next crash starts the backoff again.
+RESTART_DELAY_RESET_AFTER_SECONDS = 300
+
+
+def _now() -> float:
+    return time.monotonic()
 
 
 def supervise(
@@ -38,20 +43,19 @@ async def _run_with_restarts(
         try:
             await loop_function()
         except Exception as exc:  # broad: any crash must lead to a restart
+            # A cancel that surfaced as another error (e.g. a DB error from the
+            # session rollback) is a normal shutdown: no Sentry event, no restart.
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                logger.warning("Background task '%s' raised while stopping: %s", name, exc)
+                return
             logger.error("Background task '%s' crashed: %s", name, exc, exc_info=exc)
             sentry_sdk.capture_exception(exc)
         else:
             logger.info("Background task '%s' exited normally", name)
             return
 
-        # A cancel that surfaced as another error (e.g. a DB error from the
-        # session rollback) still means shutdown: do not restart.
-        current = asyncio.current_task()
-        if current is not None and current.cancelling():
-            return
-
-        # A task that ran for a while before crashing starts the backoff again.
-        if _now() - started > RESTART_DELAY_MAX_SECONDS:
+        if _now() - started > RESTART_DELAY_RESET_AFTER_SECONDS:
             delay = RESTART_DELAY_MIN_SECONDS
         logger.warning("Background task '%s' restarts in %d s", name, delay)
         await asyncio.sleep(delay)
