@@ -4,7 +4,7 @@ This repository is published for **transparency and reference only**.
 
 ## External contributions are not accepted
 
-Pull requests opened from forks are automatically closed without review. Please do not invest time preparing PRs against this repository — they will not be merged.
+Only collaborators can open pull requests in this repository. Please do not invest time preparing changes for it — they will not be merged.
 
 ## License
 
