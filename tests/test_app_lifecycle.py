@@ -320,3 +320,58 @@ class TestFullAppLifecycle:
         finally:
             for p in patches:
                 p.stop()
+
+
+class TestShutdownCleanupErrors:
+    """Cancelling a task mid-query can surface a DB error instead of CancelledError.
+
+    Seen in Sentry 2026-11-17 (PYTHON-FASTAPI-7): the session rollback on a closed
+    connection raised InterfaceError out of ``await task`` and broke lifespan shutdown.
+    """
+
+    @staticmethod
+    async def _run_lifespan_with(side_effect) -> AsyncMock:
+        mocks = {}
+        for path, name in TASK_MODULES.items():
+            mock = AsyncMock(side_effect=side_effect)
+            mock.__name__ = name
+            mocks[path] = mock
+        close_redis = AsyncMock()
+        patches = [patch(path, m) for path, m in mocks.items()]
+        patches.append(patch("app.main.initialize_firebase", return_value=None))
+        patches.append(patch("app.main.close_redis", close_redis))
+        patches.append(patch("app.main.SHUTDOWN_TIMEOUT_SECONDS", 0.2))
+        for p in patches:
+            p.start()
+        try:
+            async with lifespan(MagicMock()):
+                await asyncio.sleep(0)  # let the tasks reach their first await
+        finally:
+            for p in patches:
+                p.stop()
+        return close_redis
+
+    @pytest.mark.asyncio
+    async def test_error_raised_on_cancel_does_not_break_shutdown(self):
+        async def raise_db_error_on_cancel():
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                raise RuntimeError("cannot call Transaction.rollback(): connection is closed")
+
+        close_redis = await self._run_lifespan_with(raise_db_error_on_cancel)
+        close_redis.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_task_that_swallows_cancel_does_not_hang_shutdown(self):
+        # Like run_cluster_manager: the first cancel lands mid-query, turns into a
+        # caught DB error, and the loop goes back to its (uncaught) sleep.
+        async def swallow_first_cancel():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.sleep(3600)
+            await asyncio.sleep(3600)
+
+        close_redis = await asyncio.wait_for(
+            self._run_lifespan_with(swallow_first_cancel), timeout=5
+        )
+        close_redis.assert_awaited_once()
