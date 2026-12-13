@@ -17,7 +17,7 @@ from firebase_admin import exceptions as firebase_exceptions
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
@@ -83,7 +83,7 @@ async def process_user_verifications(user_id: UUID, db: AsyncSession, redis: Red
                     refund_info["credits_refunded"],
                     refund_info["new_balance"],
                 )
-            except (firebase_exceptions.FirebaseError, OperationalError):
+            except (firebase_exceptions.FirebaseError, InterfaceError, OperationalError):
                 logger.warning(
                     "FCM RIDE_CREDIT_REFUNDED failed in verification fallback for ride %s",
                     refund_info["ride_id"],
@@ -130,12 +130,17 @@ async def run_verification_fallback() -> None:
                     try:
                         async with AsyncSessionLocal() as db:
                             await process_user_verifications(user_id, db, _redis)
-                    except (OperationalError, RedisError, firebase_exceptions.FirebaseError):
+                    except (
+                        InterfaceError,
+                        OperationalError,
+                        RedisError,
+                        firebase_exceptions.FirebaseError,
+                    ):
                         logger.exception(
                             "Ride verification fallback error for user %s",
                             user_id,
                         )
-        except (OperationalError, RedisError, OSError):
+        except (InterfaceError, OperationalError, RedisError, OSError):
             logger.exception("Ride verification fallback error")
 
         await asyncio.sleep(VERIFICATION_INTERVAL_SECONDS)

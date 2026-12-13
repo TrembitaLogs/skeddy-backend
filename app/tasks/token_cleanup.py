@@ -5,7 +5,7 @@ from typing import cast
 
 from sqlalchemy import delete
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import AsyncSessionLocal
@@ -68,7 +68,7 @@ async def cleanup_expired_tokens() -> None:
                     logger.info("Token cleanup: deleted %d expired refresh token(s)", deleted)
                 else:
                     logger.debug("Token cleanup: no expired refresh tokens found")
-        except OperationalError:
+        except (InterfaceError, OperationalError):
             logger.exception("Token cleanup error (refresh tokens)")
 
         try:
@@ -78,7 +78,7 @@ async def cleanup_expired_tokens() -> None:
                     logger.info("Token cleanup: deleted %d expired device token(s)", deleted)
                 else:
                     logger.debug("Token cleanup: no expired device tokens found")
-        except OperationalError:
+        except (InterfaceError, OperationalError):
             logger.exception("Token cleanup error (device tokens)")
 
         await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)

@@ -5,7 +5,7 @@ from typing import cast
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import RETENTION_WEEKS
@@ -114,7 +114,7 @@ async def cleanup_old_data() -> None:
                     )
                 else:
                     logger.debug("Data cleanup: no old records found")
-        except OperationalError:
+        except (InterfaceError, OperationalError):
             logger.exception("Data cleanup error")
 
         await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
