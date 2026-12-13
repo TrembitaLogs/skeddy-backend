@@ -12,7 +12,7 @@ import sqladmin
 
 STATICS = Path(sqladmin.__file__).parent / "statics"
 TEMPLATES = Path(__file__).parent.parent / "app" / "admin" / "templates"
-STATIC_REF = re.compile(r"url_for\('admin:statics', path='([^']+)'\)")
+STATIC_REF = re.compile(r"""url_for\(\s*['"]admin:statics['"]\s*,\s*path=['"]([^'"]+)['"]""")
 
 
 def test_admin_templates_reference_existing_statics():

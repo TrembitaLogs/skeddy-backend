@@ -107,9 +107,14 @@ async def lifespan(app: FastAPI):
     # Shutdown — cancel background tasks. A task cancelled mid-query can raise a
     # DB error instead of CancelledError, or swallow the cancel and keep looping:
     # asyncio.wait neither re-raises nor waits forever (supervise logs the errors).
+    # A second cancel stops a task that swallowed the first one.
     for task in tasks:
         task.cancel()
-    await asyncio.wait(tasks, timeout=SHUTDOWN_TIMEOUT_SECONDS)
+    _, pending = await asyncio.wait(tasks, timeout=SHUTDOWN_TIMEOUT_SECONDS)
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.wait(pending, timeout=SHUTDOWN_TIMEOUT_SECONDS)
 
     # Close Redis connection pool to prevent connection leaks
     await close_redis()
