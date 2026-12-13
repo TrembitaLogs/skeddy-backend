@@ -1,7 +1,7 @@
 <!--
   ⚠️  EXTERNAL CONTRIBUTIONS ARE NOT ACCEPTED
   This repository is published for transparency only.
-  PRs opened from forks are automatically closed.
+  Only collaborators can open pull requests.
   See CONTRIBUTING.md for details.
 -->
 
