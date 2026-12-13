@@ -2,7 +2,7 @@
 
 asyncpg reports a connection dropped mid-transaction as InterfaceError, not
 OperationalError. On 2026-11-17 that error killed cluster-manager while
-PostgreSQL was down; supervise() does not restart a dead task.
+PostgreSQL was down. supervise() now restarts a crashed task, but only after a delay.
 """
 
 import asyncio

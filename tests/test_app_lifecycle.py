@@ -72,7 +72,8 @@ class TestLifespanStartup:
                     # All 8 tasks should have been created
                     assert len(created_tasks) == 8
 
-                    # Verify all mocks were called (coroutine started)
+                    # Verify all mocks were called (supervise() calls them inside the task)
+                    await asyncio.sleep(0)
                     for path, mock_fn in mocks.items():
                         mock_fn.assert_called_once(), (f"{path} was not called during startup")
         finally:
