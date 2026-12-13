@@ -92,14 +92,14 @@ async def lifespan(app: FastAPI):
         logger.warning("Firebase not initialized — push notifications disabled")
 
     tasks = [
-        supervise(check_device_health(), name="health-check"),
-        supervise(cleanup_expired_tokens(), name="token-cleanup"),
-        supervise(cleanup_old_data(), name="data-cleanup"),
-        supervise(run_low_balance_reminder(), name="low-balance-reminder"),
-        supervise(run_verification_fallback(), name="ride-verification"),
-        supervise(run_purchase_recovery(), name="purchase-recovery"),
-        supervise(run_balance_reconciliation(), name="balance-reconciliation"),
-        supervise(run_cluster_manager(), name="cluster-manager"),
+        supervise(check_device_health, name="health-check"),
+        supervise(cleanup_expired_tokens, name="token-cleanup"),
+        supervise(cleanup_old_data, name="data-cleanup"),
+        supervise(run_low_balance_reminder, name="low-balance-reminder"),
+        supervise(run_verification_fallback, name="ride-verification"),
+        supervise(run_purchase_recovery, name="purchase-recovery"),
+        supervise(run_balance_reconciliation, name="balance-reconciliation"),
+        supervise(run_cluster_manager, name="cluster-manager"),
     ]
 
     yield
