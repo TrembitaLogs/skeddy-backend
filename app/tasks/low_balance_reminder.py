@@ -149,6 +149,7 @@ async def run_low_balance_reminder() -> None:
                             if sent:
                                 sent_count += 1
                         except (
+                            InterfaceError,
                             OperationalError,
                             RedisError,
                             firebase_exceptions.FirebaseError,
