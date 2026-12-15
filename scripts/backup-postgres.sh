@@ -7,7 +7,8 @@
 # Required env vars: PGPASSWORD
 # Optional env vars: BACKUP_DIR, BACKUP_RETENTION_DAYS, POSTGRES_HOST,
 #   POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, BACKUP_S3_BUCKET,
-#   BACKUP_S3_PREFIX, BACKUP_S3_ENDPOINT, BACKUP_INTERVAL_HOURS
+#   BACKUP_S3_PREFIX, BACKUP_S3_ENDPOINT, BACKUP_INTERVAL_HOURS,
+#   BACKUP_FORCE (1 = back up now, ignoring the interval; deploy.sh uses it)
 
 set -eu
 
@@ -64,6 +65,9 @@ TRIGGERED=false
 if [ -f "${TRIGGER_FILE}" ]; then
     log "Manual trigger detected — starting backup"
     rm -f "${TRIGGER_FILE}"
+    TRIGGERED=true
+elif [ "${BACKUP_FORCE:-0}" = "1" ]; then
+    log "Forced backup requested — starting backup"
     TRIGGERED=true
 fi
 
