@@ -46,6 +46,7 @@ scripts/update-local.sh
 .claude/
 .taskmaster/
 .mcp.json
+AGENTS.md
 CLAUDE.md
 docs/superpowers/
 docs/security-code-quality-report.md
