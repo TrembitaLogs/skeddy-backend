@@ -43,6 +43,16 @@ if [ "${SKIP_MIGRATIONS}" = "1" ]; then
     echo "         newer than ${IMAGE_TAG}; the app may fail on the changed tables."
   fi
 else
+  # --- 4a. Back up the DB before migrating ---
+  # Same script, volume and retention as the scheduled backups, so the dump
+  # shows in the admin panel and goes to S3 when that is set up. `run` mounts
+  # the freshly synced script; the running backup container still has the old
+  # one. If the dump fails, set -e stops the deploy before any migration and
+  # the current app keeps running.
+  echo "==> Backing up the database before migrations..."
+  docker compose ${COMPOSE_FILES} run --rm -e BACKUP_FORCE=1 backup \
+    sh -c '[ -z "${BACKUP_S3_BUCKET}" ] || apk add --no-cache aws-cli >/dev/null 2>&1 || true; sh /scripts/backup-postgres.sh'
+
   echo "==> Running database migrations..."
   docker compose ${COMPOSE_FILES} run --rm app \
     sh -c "alembic upgrade head"
