@@ -7,7 +7,7 @@ Single source of truth for the API error contract:
   responses. They validate that the code exists in ERROR_MESSAGES, making
   message-drift architecturally impossible.
 
-See docs/AUTH.md and docs/DESIGN.md for the API contract.
+See backend/AUTH.md and backend/DESIGN.md in the skeddy-docs repo for the API contract.
 """
 
 from typing import Any, NoReturn
