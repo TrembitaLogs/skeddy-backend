@@ -1,0 +1,105 @@
+name: Rollback
+
+# Puts production back on a release that is already in GHCR.
+#
+# Run it from Actions > Rollback > Run workflow on main, and enter the release,
+# for example 0.1.58 or v0.1.58. Nothing is built and no migrations run: the
+# server pulls that image and restarts the app with the usual health check.
+#
+# Rolling the image back does not undo migrations. If the release you are
+# leaving added a migration that the older code cannot work with, restore the
+# database from the backup taken before that deploy as a separate step.
+#
+# The next v*.*.* tag deploys as usual and moves production forward again.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release to roll back to, e.g. 0.1.58 or v0.1.58"
+        required: true
+        type: string
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/backend
+
+jobs:
+  rollback:
+    # Only main's deploy.sh goes to the server.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve image
+        id: image
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          version="${VERSION_INPUT#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a release like 0.1.58 or v0.1.58, got '${VERSION_INPUT}'."
+            exit 1
+          fi
+          image_name=$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "image-name=${image_name}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check the image exists in GHCR
+        env:
+          FULL_IMAGE: ${{ env.REGISTRY }}/${{ steps.image.outputs.image-name }}:${{ steps.image.outputs.version }}
+        run: |
+          if ! docker manifest inspect "$FULL_IMAGE" > /dev/null; then
+            echo "::error::$FULL_IMAGE is not in GHCR. Check the release number."
+            exit 1
+          fi
+          echo "Rolling back to $FULL_IMAGE"
+
+      - name: Copy deploy script to server
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}" >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          # Only deploy.sh: the configs stay as the last deploy left them.
+          rsync -avz --relative -e "ssh -i ~/.ssh/deploy_key" \
+            --backup --backup-dir=".rsync-backup/$(date -u +%Y%m%dT%H%M%SZ)" \
+            scripts/deploy.sh \
+            ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:~/skeddy-backend/
+          rm -f ~/.ssh/deploy_key
+
+      - name: Roll back on server
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            export IMAGE_TAG="${{ steps.image.outputs.version }}"
+            export REGISTRY="${{ env.REGISTRY }}"
+            export IMAGE_NAME="${{ steps.image.outputs.image-name }}"
+            export CR_PAT="${{ secrets.GITHUB_TOKEN }}"
+            export CR_USER="${{ github.actor }}"
+            export SKIP_MIGRATIONS=1
+            cd ~/skeddy-backend
+            bash scripts/deploy.sh
