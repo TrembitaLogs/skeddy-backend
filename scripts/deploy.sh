@@ -7,8 +7,14 @@ FULL_IMAGE="${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
 HEALTH_URL="http://localhost:8000/health"
 HEALTH_RETRIES=30
 HEALTH_INTERVAL=2
+# Rollback sets SKIP_MIGRATIONS=1: an older image must not run `alembic upgrade`.
+SKIP_MIGRATIONS="${SKIP_MIGRATIONS:-0}"
 
-echo "==> Deploying ${FULL_IMAGE}"
+if [ "${SKIP_MIGRATIONS}" = "1" ]; then
+  echo "==> Rolling back to ${FULL_IMAGE} (migrations skipped)"
+else
+  echo "==> Deploying ${FULL_IMAGE}"
+fi
 
 # --- 0. Secure .env file permissions ---
 if [ -f .env ]; then
@@ -28,9 +34,19 @@ export APP_IMAGE="${FULL_IMAGE}"
 export APP_VERSION="${IMAGE_TAG}"
 
 # --- 4. Run migrations (with db dependency) ---
-echo "==> Running database migrations..."
-docker compose ${COMPOSE_FILES} run --rm app \
-  sh -c "alembic upgrade head"
+if [ "${SKIP_MIGRATIONS}" = "1" ]; then
+  # Rolling the image back does not undo migrations. Report how the DB schema
+  # compares with this image, but do not block the rollback on it.
+  echo "==> Skipping migrations. DB revision as seen by this image:"
+  if ! docker compose ${COMPOSE_FILES} run --rm app sh -c "alembic current"; then
+    echo "WARNING: this image does not know the DB revision. The DB has migrations"
+    echo "         newer than ${IMAGE_TAG}; the app may fail on the changed tables."
+  fi
+else
+  echo "==> Running database migrations..."
+  docker compose ${COMPOSE_FILES} run --rm app \
+    sh -c "alembic upgrade head"
+fi
 
 # --- 5. Restart app service ---
 echo "==> Restarting app service..."
@@ -65,4 +81,8 @@ docker compose ${COMPOSE_FILES} up -d --no-deps backup
 echo "==> Cleaning up old images..."
 docker image prune -f 2>/dev/null || true
 
-echo "==> Deploy complete: ${FULL_IMAGE}"
+if [ "${SKIP_MIGRATIONS}" = "1" ]; then
+  echo "==> Rollback complete: ${FULL_IMAGE}"
+else
+  echo "==> Deploy complete: ${FULL_IMAGE}"
+fi
