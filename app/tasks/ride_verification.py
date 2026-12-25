@@ -17,7 +17,7 @@ from firebase_admin import exceptions as firebase_exceptions
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
-from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
@@ -130,9 +130,10 @@ async def run_verification_fallback() -> None:
                     try:
                         async with AsyncSessionLocal() as db:
                             await process_user_verifications(user_id, db, _redis)
+                    # DBAPIError: asyncpg reports a deadlock as the generic error.
                     except (
+                        DBAPIError,
                         InterfaceError,
-                        OperationalError,
                         RedisError,
                         firebase_exceptions.FirebaseError,
                     ):

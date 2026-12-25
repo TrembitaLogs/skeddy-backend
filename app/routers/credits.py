@@ -280,6 +280,8 @@ async def _resolve_or_create_order(
             )
         if order.status == PurchaseStatus.CONSUMED.value:
             return await _finalize_purchase(order, user_id, db, redis, response)
+        # Only read: return the connection to the pool before the Google call.
+        await db.commit()
         return order
 
     order = PurchaseOrder(
@@ -316,6 +318,7 @@ async def _resolve_or_create_order(
             )
         if order.status == PurchaseStatus.CONSUMED.value:
             return await _finalize_purchase(order, user_id, db, redis, response)
+        await db.commit()
     return order
 
 

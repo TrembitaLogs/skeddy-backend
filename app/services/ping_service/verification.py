@@ -20,6 +20,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_CYCLE_DURATION_MS = settings.DEFAULT_CYCLE_DURATION_MS
 SAFETY_MULTIPLIER = settings.SAFETY_MULTIPLIER
 
+# Row limits of one call: a user can store any number of rides, and later calls
+# take the rest. 100 is also the most statuses that one ping can report.
+MAX_VERIFY_RIDES = 100
+MAX_EXPIRED_RIDES = 200
+MAX_REPORTED_RIDES = 500
+
 
 async def process_ride_status_reports(
     db: AsyncSession,
@@ -51,10 +57,13 @@ async def process_ride_status_reports(
 
     # Bulk fetch matching rides in one query (uses idx_rides_ride_hash)
     result = await db.execute(
-        select(Ride).where(
+        select(Ride)
+        .where(
             Ride.user_id == user_id,
             Ride.ride_hash.in_(list(report_map.keys())),
         )
+        .order_by(Ride.created_at.desc())
+        .limit(MAX_REPORTED_RIDES)
     )
     rides = result.scalars().all()
 
@@ -113,13 +122,18 @@ async def process_expired_verifications(
     now = datetime.now(UTC)
 
     result = await db.execute(
-        select(Ride).where(
+        select(Ride)
+        .where(
             Ride.user_id == user_id,
             Ride.verification_status == VerificationStatus.PENDING,
             Ride.verification_deadline < now,
         )
+        .order_by(Ride.verification_deadline)
+        .limit(MAX_EXPIRED_RIDES)
     )
-    expired_rides = result.scalars().all()
+    # Lock rows in id order, like the ORM flush of a concurrent ping, so that the
+    # two transactions cannot deadlock.
+    expired_rides = sorted(result.scalars().all(), key=lambda r: r.id)
 
     if not expired_rides:
         return []
@@ -262,12 +276,22 @@ async def build_verify_rides(
     now = datetime.now(UTC)
 
     # Fetch PENDING rides whose deadline is still in the future.
+    # The rides that waited longest since the last check come first, so the row
+    # limit never hides one that is due.
+    due_first = (
+        [Ride.verification_deadline]
+        if check_interval_minutes == 0
+        else [Ride.last_verification_requested_at.nulls_first(), Ride.verification_deadline]
+    )
     result = await db.execute(
-        select(Ride).where(
+        select(Ride)
+        .where(
             Ride.user_id == user_id,
             Ride.verification_status == VerificationStatus.PENDING,
             Ride.verification_deadline > now,
         )
+        .order_by(*due_first)
+        .limit(MAX_VERIFY_RIDES)
     )
     pending_rides = result.scalars().all()
 

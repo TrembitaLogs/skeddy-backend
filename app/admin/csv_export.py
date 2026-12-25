@@ -2,7 +2,7 @@
 
 import re
 from decimal import Decimal
-from typing import Any
+from typing import Any, ClassVar
 
 from sqladmin import ModelView
 from sqladmin.helpers import Writer, secure_filename, stream_to_csv
@@ -39,6 +39,9 @@ def neutralise_cell(value: Any) -> str:
 
 class SafeCsvModelView(ModelView):
     """Base for every admin model view: sqladmin itself writes cells verbatim."""
+
+    # sqladmin loads all exported rows into memory, and its default is no limit.
+    export_max_rows: ClassVar[int] = 20_000
 
     async def export_data(
         self, data: list[Any], export_type: str = "csv", request: Request | None = None
