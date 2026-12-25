@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, func
+from sqlalchemy import DateTime, ForeignKey, Integer, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -9,12 +9,13 @@ from app.database import Base
 
 
 class CreditBalance(Base):
-    """Credit balance for a user. One row per user (one-to-one)."""
+    """Credit balance for a user. One row per user (one-to-one).
+
+    Negative after Google refunds a purchase whose credits are already spent. Nothing
+    else may take it below zero, see credit_service.
+    """
 
     __tablename__ = "credit_balances"
-    __table_args__ = (
-        CheckConstraint("balance >= 0", name="ck_credit_balances_balance_non_negative"),
-    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
