@@ -342,6 +342,8 @@ class TestShutdownCleanupErrors:
         close_redis = AsyncMock()
         patches = [patch(path, m) for path, m in mocks.items()]
         patches.append(patch("app.main.initialize_firebase", return_value=None))
+        # No real client: with close_redis mocked it would stay open for later tests.
+        patches.append(patch("app.main.init_redis"))
         patches.append(patch("app.main.close_redis", close_redis))
         patches.append(patch("app.main.SHUTDOWN_TIMEOUT_SECONDS", 0.2))
         before = asyncio.all_tasks()
