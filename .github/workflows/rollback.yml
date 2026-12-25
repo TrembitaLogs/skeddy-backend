@@ -94,6 +94,8 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # SHA256 of the server's host key. The action checks nothing while it is empty.
+          fingerprint: ${{ secrets.DEPLOY_SSH_FINGERPRINT }}
           script: |
             export IMAGE_TAG="${{ steps.image.outputs.version }}"
             export REGISTRY="${{ env.REGISTRY }}"

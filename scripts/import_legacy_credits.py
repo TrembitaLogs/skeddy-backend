@@ -16,6 +16,8 @@ Environment variables (or .env):
     LEGACY_MYSQL_USER     — old MySQL user     (default: skeddy)
     LEGACY_MYSQL_PASSWORD — old MySQL password
     LEGACY_MYSQL_DB       — old MySQL database (default: beta_skeddy)
+    LEGACY_MYSQL_SSL_CA   — CA file of the old MySQL server. Without it the
+                            connection is not encrypted: use an SSH tunnel.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ MYSQL_PORT = int(os.getenv("LEGACY_MYSQL_PORT", "3306"))
 MYSQL_USER = os.getenv("LEGACY_MYSQL_USER", "skeddy")
 MYSQL_PASSWORD = os.getenv("LEGACY_MYSQL_PASSWORD", "")
 MYSQL_DB = os.getenv("LEGACY_MYSQL_DB", "beta_skeddy")
+MYSQL_SSL_CA = os.getenv("LEGACY_MYSQL_SSL_CA")
 
 MYSQL_QUERY = """
     SELECT u.id, u.phone_number, u.license_number, p.name, p.public_email, ub.balance
@@ -69,6 +72,13 @@ BATCH_SIZE = 1000
 
 def fetch_from_mysql() -> list[dict]:
     """Fetch all user credit data from the old MySQL database."""
+    if not MYSQL_SSL_CA and MYSQL_HOST not in ("localhost", "127.0.0.1"):
+        print("WARNING: personal data goes over an unencrypted connection", file=sys.stderr)
+    tls = (
+        {"ssl_ca": MYSQL_SSL_CA, "ssl_verify_cert": True, "ssl_verify_identity": True}
+        if MYSQL_SSL_CA
+        else {}
+    )
     conn = pymysql.connect(
         host=MYSQL_HOST,
         port=MYSQL_PORT,
@@ -77,6 +87,7 @@ def fetch_from_mysql() -> list[dict]:
         database=MYSQL_DB,
         cursorclass=pymysql.cursors.DictCursor,
         charset="utf8mb4",
+        **tls,
     )
     try:
         with conn.cursor() as cur:

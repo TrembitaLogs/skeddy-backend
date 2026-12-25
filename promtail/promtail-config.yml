@@ -32,10 +32,14 @@ scrape_configs:
         target_label: project
     pipeline_stages:
       - docker: {}
-      # If the log line is JSON (e.g., structured logs from the app),
-      # extract level and promote it to a Loki label for quick filtering.
-      - json:
-          expressions:
-            level: level
-      - labels:
-          level:
+      # The app writes structured JSON logs: promote their level to a Loki label.
+      # Only the app: other containers can print user input on a line of its own
+      # (Postgres error details), and a forged level would raise an alert.
+      - match:
+          selector: '{container="skeddy-app"}'
+          stages:
+            - json:
+                expressions:
+                  level: level
+            - labels:
+                level:
