@@ -12,7 +12,9 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -40,6 +42,7 @@ LAST_FULL_RUN_TTL = 691200  # 8 days
 FULL_RUN_INTERVAL_DAYS = 7
 
 BATCH_SIZE = 50
+RIDE_BATCH_SIZE = 1000
 BATCH_PAUSE_SECONDS = 0.1  # 100 ms between batches
 
 EIGHT_WEEKS = timedelta(weeks=8)
@@ -220,17 +223,25 @@ async def reconcile_ride_credits(user_id: UUID, db: AsyncSession) -> None:
     cleanup task and their ``reference_id`` in transactions is already NULL).
     """
     cutoff = datetime.now(UTC) - EIGHT_WEEKS
+    last_id: UUID | None = None
 
-    result = await db.execute(
-        select(Ride.id, Ride.credits_charged, Ride.credits_refunded).where(
+    # In batches: a user can store any number of rides.
+    while True:
+        query = select(Ride.id, Ride.credits_charged, Ride.credits_refunded).where(
             Ride.user_id == user_id,
             Ride.created_at > cutoff,
         )
-    )
-    rides = result.all()
-    if not rides:
-        return
+        if last_id is not None:
+            query = query.where(Ride.id > last_id)
+        rides = (await db.execute(query.order_by(Ride.id).limit(RIDE_BATCH_SIZE))).all()
+        if not rides:
+            return
+        await _check_ride_batch(rides, db)
+        last_id = rides[-1].id
 
+
+async def _check_ride_batch(rides: Sequence[Any], db: AsyncSession) -> None:
+    """Log each ride whose charged or refunded credits differ from its transactions."""
     ride_ids = [r.id for r in rides]
 
     # Batch-fetch RIDE_CHARGE transactions for these rides

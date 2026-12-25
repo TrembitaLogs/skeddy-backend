@@ -92,7 +92,8 @@ async def send_push(
     substitutes placeholders with values from the data payload.
 
     Handles specific FCM errors:
-    - UnregisteredError: Token expired/invalid, clears from DB, no retry.
+    - UnregisteredError, SenderIdMismatchError: Token expired, invalid or of
+      another project, clears from DB, no retry.
     - InvalidArgumentError: Bad token format, clears from DB, no retry.
     - Other errors: Retries up to 3 times with exponential backoff (1s, 3s, 9s).
 
@@ -131,6 +132,10 @@ async def send_push(
 
     message = messaging.Message(data=string_data, token=fcm_token)
 
+    # Every caller sends after its own commit. End the read transaction, so that
+    # slow sends and retry pauses do not hold a pooled connection.
+    await db.commit()
+
     loop = asyncio.get_running_loop()
 
     for attempt in range(3):
@@ -143,9 +148,10 @@ async def send_push(
                 notification_type,
             )
             return True
-        except messaging.UnregisteredError:
+        # SenderIdMismatchError: a token of another Firebase project never works here.
+        except (messaging.UnregisteredError, messaging.SenderIdMismatchError):
             logger.warning(
-                "FCM token unregistered for user %s, clearing token",
+                "FCM token unregistered or foreign for user %s, clearing token",
                 user_id,
             )
             await clear_fcm_token(db, user_id)
