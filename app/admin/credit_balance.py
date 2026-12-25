@@ -18,7 +18,7 @@ from app.database import AsyncSessionLocal
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import TransactionType
 from app.models.user import User
-from app.services.credit_service import add_credits
+from app.services.credit_service import InsufficientCreditsError, add_credits
 from app.services.fcm_service import send_balance_adjusted
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,10 @@ class CreditBalanceAdmin(SafeCsvModelView, model=CreditBalance):
 
                         # Notify user about admin balance adjustment
                         await send_balance_adjusted(session, user_id, amount, new_balance)
+                    except InsufficientCreditsError as exc:
+                        # The balance changed after the check above.
+                        await session.rollback()
+                        error = f"{exc}. Reload the page and try again."
                     except (OperationalError, RedisError, OSError):
                         logger.exception("Failed to adjust balance for user %s", user_id)
                         error = "Failed to adjust balance. Please try again."

@@ -112,7 +112,7 @@ async def charge_credits(
 
     Uses SELECT FOR UPDATE NOWAIT for minimal latency.
     Supports partial charging: charges min(amount, current_balance).
-    If balance is 0, returns (0, 0) without creating a transaction.
+    If balance is 0 or below, returns (0, balance) without creating a transaction.
 
     Uses flush() instead of commit() — the caller is responsible for
     committing the transaction and calling cache_balance() afterwards.
@@ -139,7 +139,8 @@ async def charge_credits(
         return (0, 0)
 
     current_balance = balance_row.balance
-    charged_amount = min(amount, current_balance)
+    # max(): a refunded purchase can leave the balance below zero.
+    charged_amount = max(0, min(amount, current_balance))
     if charged_amount == 0:
         return (0, current_balance)
 
@@ -246,6 +247,10 @@ async def get_max_ride_credits(db: AsyncSession, redis: Redis) -> int:
 ADD_CREDITS_STATEMENT_TIMEOUT = "5s"
 
 
+class InsufficientCreditsError(ValueError):
+    """A deduction would take the balance below zero."""
+
+
 def is_lock_not_available(exc: BaseException) -> bool:
     """True for a NOWAIT lock conflict or a lock/statement timeout.
 
@@ -288,7 +293,8 @@ async def add_credits(
     and cache update (useful for multi-step atomic transactions).
 
     Returns new_balance.
-    Raises HTTPException(503) on statement timeout.
+    Raises HTTPException(503) on statement timeout and InsufficientCreditsError when
+    a deduction other than PURCHASE_REFUND would take the balance below zero.
     """
     await db.execute(text(f"SET LOCAL statement_timeout = '{ADD_CREDITS_STATEMENT_TIMEOUT}'"))
 
@@ -312,6 +318,8 @@ async def add_credits(
         raise ValueError(f"CreditBalance not found for user {user_id}")
 
     new_balance = balance_row.balance + amount
+    if amount < 0 and new_balance < 0 and tx_type != TransactionType.PURCHASE_REFUND:
+        raise InsufficientCreditsError(f"Balance would be {new_balance}, cannot go below 0")
     balance_row.balance = new_balance
 
     db.add(

@@ -17,6 +17,7 @@ _TYPE_BADGE_COLORS: dict[str, str] = {
     TransactionType.RIDE_CHARGE: "warning",
     TransactionType.RIDE_REFUND: "primary",
     TransactionType.ADMIN_ADJUSTMENT: "secondary",
+    TransactionType.PURCHASE_REFUND: "danger",
 }
 
 
