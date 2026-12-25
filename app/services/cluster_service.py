@@ -216,6 +216,17 @@ def _min_distance_between(
     return min_dist
 
 
+def _within_diameter(
+    devices_a: list[dict[str, Any]], devices_b: list[dict[str, Any]], diameter: int
+) -> bool:
+    """Whether every device of one group is within *diameter* miles of every one of the other."""
+    return all(
+        haversine_miles(da["lat"], da["lon"], db["lat"], db["lon"]) <= diameter
+        for da in devices_a
+        for db in devices_b
+    )
+
+
 # ---------------------------------------------------------------------------
 # Union-Find
 # ---------------------------------------------------------------------------
@@ -254,10 +265,15 @@ async def build_clusters(
     devices: list[dict[str, Any]],
     threshold_miles: int,
     redis: Redis,
+    max_diameter_miles: int,
 ) -> dict[str, list[dict[str, Any]]]:
     """Build clusters from eligible devices using H3 cells and Union-Find.
 
     Each device dict must have keys: ``device_id``, ``lat``, ``lon``.
+    Two groups join only while all their devices stay within ``max_diameter_miles``
+    of each other. Without that limit a chain of cells, or one device with a false
+    location between two areas, merges distant drivers into one cluster. Devices of
+    one H3 cell (up to about 13 miles across) always stay together.
     Solo devices (cluster size 1) are excluded from the result and not written
     to Redis.
 
@@ -274,20 +290,24 @@ async def build_clusters(
 
     # Step 3b: Union-Find for neighbouring occupied cells within threshold
     uf = UnionFind(cells.keys())
-    cell_list = list(cells.keys())
-    for cell in cell_list:
-        for neighbor in h3.grid_ring(cell, 1):
-            if (
-                neighbor in cells
-                and _min_distance_between(cells[cell], cells[neighbor]) <= threshold_miles
-            ):
-                uf.union(cell, neighbor)
-
-    # Group devices by root cell
-    clusters: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for cell, devs in cells.items():
-        root = uf.find(cell)
-        clusters[root].extend(devs)
+    pairs = sorted(  # closest first, and the same result for any order of devices
+        (_min_distance_between(cells[cell], cells[neighbor]), cell, neighbor)
+        for cell in cells
+        for neighbor in h3.grid_ring(cell, 1)
+        if cell < neighbor and neighbor in cells
+    )
+    clusters = dict(cells)
+    for distance, cell, neighbor in pairs:
+        if distance > threshold_miles:
+            break
+        root_a, root_b = uf.find(cell), uf.find(neighbor)
+        if root_a == root_b or not _within_diameter(
+            clusters[root_a], clusters[root_b], max_diameter_miles
+        ):
+            continue
+        uf.union(root_a, root_b)
+        merged = clusters.pop(root_a) + clusters.pop(root_b)
+        clusters[uf.find(root_a)] = merged
 
     # Filter out solo devices
     return {cid: members for cid, members in clusters.items() if len(members) >= 2}

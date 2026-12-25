@@ -1,14 +1,20 @@
-"""Cluster Lua scripts on a real Redis: slots rotate and a penalty cannot be shed."""
+"""Clusters: slots rotate, a penalty cannot be shed, and a chain cannot merge areas."""
 
 import json
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 from redis.asyncio import Redis
 
 from app.config import settings
 from app.services import cluster_service
-from app.services.cluster_service import cluster_gate, remove_device_from_cluster
+from app.services.cluster_service import (
+    build_clusters,
+    cluster_gate,
+    haversine_miles,
+    remove_device_from_cluster,
+)
 
 
 @pytest.fixture
@@ -83,3 +89,41 @@ async def test_repeated_removal_counts_the_device_once(cluster):
         await redis.eval(cluster_service.REMOVE_DEVICE_LUA, 4, *keys, a, "60")
 
     assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 1
+
+
+def _chain(count: int, step_miles: float = 8.0) -> list[dict]:
+    """Devices on one line, each close enough to the next to share a cluster."""
+    return [
+        {"device_id": f"d{i}", "lat": 40.0, "lon": -75.0 + i * step_miles / 53.0}
+        for i in range(count)
+    ]
+
+
+def _width(devices: list[dict]) -> float:
+    return max(
+        haversine_miles(a["lat"], a["lon"], b["lat"], b["lon"]) for a in devices for b in devices
+    )
+
+
+async def test_a_chain_of_devices_does_not_grow_past_the_diameter():
+    devices = _chain(15)
+
+    unlimited = await build_clusters(devices, 16, AsyncMock(), 1000)
+    limited = await build_clusters(devices, 16, AsyncMock(), 32)
+
+    assert len(unlimited) == 1
+    assert _width(next(iter(unlimited.values()))) > 100
+    assert len(limited) > 1
+    assert all(_width(members) <= 32 for members in limited.values())
+
+
+async def test_cluster_result_does_not_depend_on_the_device_order():
+    devices = _chain(15)
+
+    def groups(clusters):
+        return {frozenset(d["device_id"] for d in members) for members in clusters.values()}
+
+    forward = await build_clusters(devices, 16, AsyncMock(), 32)
+    backward = await build_clusters(devices[::-1], 16, AsyncMock(), 32)
+
+    assert groups(forward) == groups(backward)
