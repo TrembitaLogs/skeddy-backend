@@ -6,13 +6,15 @@ from uuid import UUID
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy import func, select, text, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.legacy_credit import LegacyCredit
+from app.models.legacy_restore_attempt import LegacyRestoreAttempt
 from app.models.user import User
 from app.schemas.errors import raise_api_error
 from app.services.credit_service import integrity_constraint_name, is_lock_not_available
@@ -86,6 +88,37 @@ async def _already_restored(user_id: UUID, db: AsyncSession) -> bool:
     return existing_claim.scalar_one_or_none() is not None
 
 
+async def _record_no_match(
+    user_id: UUID, phone_number: str, license_number: str, db: AsyncSession
+) -> None:
+    """Store what the user entered, one row per user, and commit.
+
+    Best effort: a failure is logged and must not change the NO_MATCH response.
+    """
+    entered = {
+        "phone_number": phone_number,
+        # The request does not limit the length; legacy records hold at most 50
+        "license_number": license_number[:50],
+    }
+    try:
+        await db.execute(
+            insert(LegacyRestoreAttempt)
+            .values(user_id=user_id, **entered)
+            .on_conflict_do_update(
+                index_elements=["user_id"],
+                set_={**entered, "updated_at": func.now()},
+                where=LegacyRestoreAttempt.resolved_at.is_(None),
+            )
+        )
+        await db.commit()
+    except SQLAlchemyError as e:
+        await db.rollback()
+        # Type only: the exception text holds the phone and license
+        logger.error(
+            "Could not record legacy restore miss for user %s: %s", user_id, type(e).__name__
+        )
+
+
 async def try_restore_legacy_credits(
     user_id: UUID,
     phone_number: str,
@@ -102,9 +135,10 @@ async def try_restore_legacy_credits(
 
     Returns RestoreResult with status and restored amount.
 
-    Side effect: when a concurrent restore by the same account wins, this rolls
-    back the caller's whole transaction before returning ALREADY_RESTORED, so
-    callers must not have other pending work in `db`.
+    Side effects: when a concurrent restore by the same account wins, this rolls
+    back the caller's whole transaction before returning ALREADY_RESTORED; when
+    no record matches, it stores the attempt and commits. So callers must not
+    have other pending work in `db`.
     """
     # 1. Already restored? Check by existing LEGACY_IMPORT transaction
     if await _already_restored(user_id, db):
@@ -143,6 +177,7 @@ async def try_restore_legacy_credits(
     if legacy is None:
         if await _already_restored(user_id, db):
             return RestoreResult(status=RestoreStatus.ALREADY_RESTORED)
+        await _record_no_match(user_id, phone_number, license_number, db)
         return RestoreResult(status=RestoreStatus.NO_MATCH)
 
     # 4. Link legacy user ID to current user
@@ -197,6 +232,14 @@ async def try_restore_legacy_credits(
 
     try:
         await db.flush()
+        await db.execute(
+            update(LegacyRestoreAttempt)
+            .where(
+                LegacyRestoreAttempt.user_id == user_id,
+                LegacyRestoreAttempt.resolved_at.is_(None),
+            )
+            .values(resolved_at=func.now())
+        )
     except IntegrityError as exc:
         # uq_credit_transactions_legacy_import_user: a concurrent request of this
         # account restored another legacy record first

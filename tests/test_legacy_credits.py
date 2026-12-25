@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.legacy_credit import LegacyCredit
+from app.models.legacy_restore_attempt import LegacyRestoreAttempt
 from app.models.user import User
 
 RESTORE_URL = "/api/v1/credits/restore"
@@ -142,6 +143,90 @@ async def test_no_legacy_match_returns_404(app_client, db_session):
     )
 
     assert resp.status_code == 404
+
+
+async def _attempts(db_session, reg):
+    result = await db_session.execute(
+        select(LegacyRestoreAttempt)
+        .where(LegacyRestoreAttempt.user_id == UUID(reg["user_id"]))
+        .execution_options(populate_existing=True)
+    )
+    return result.scalars().all()
+
+
+async def test_no_match_records_one_open_attempt_with_latest_input(app_client, db_session):
+    """Repeated misses keep one row per user; the response body stays NO_MATCH."""
+    reg = await _register(app_client, "attempt1@example.com")
+    other = await _register(app_client, "attempt2@example.com")
+    long_license = "FAKE-" + "9" * 60
+
+    for user, phone, lic in [
+        (reg, "+12025550101", "FAKE-LIC-1"),
+        (reg, "+12025550102", long_license),
+        (other, "+12025550101", "FAKE-LIC-1"),
+    ]:
+        resp = await app_client.post(
+            RESTORE_URL,
+            json=_restore_body(phone=phone, license_num=lic),
+            headers=_auth(user["access_token"]),
+        )
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "NO_MATCH"
+
+    (attempt,) = await _attempts(db_session, reg)
+    assert attempt.phone_number == "+12025550102"
+    assert attempt.license_number == long_license[:50]
+    assert attempt.created_at is not None
+    assert attempt.updated_at >= attempt.created_at
+    assert attempt.resolved_at is None
+    assert len(await _attempts(db_session, other)) == 1
+
+
+async def test_successful_restore_closes_the_open_attempt(app_client, db_session):
+    await _seed_legacy(db_session, phone="+12025550103", license_num="FAKE-LIC-3")
+    reg = await _register(app_client, "attempt3@example.com")
+    headers = _auth(reg["access_token"])
+
+    miss = _restore_body(phone="+12025550103", license_num="FAKE-TYPO")
+    assert (await app_client.post(RESTORE_URL, json=miss, headers=headers)).status_code == 404
+    hit = _restore_body(phone="+12025550103", license_num="FAKE-LIC-3")
+    resp = await app_client.post(RESTORE_URL, json=hit, headers=headers)
+
+    assert resp.status_code == 200
+    assert resp.json()["restored_credits"] == LEGACY_BALANCE
+    (attempt,) = await _attempts(db_session, reg)
+    assert attempt.resolved_at is not None
+
+
+async def test_restore_without_a_miss_records_no_attempt(app_client, db_session):
+    await _seed_legacy(db_session, phone="+12025550104", license_num="FAKE-LIC-4")
+    reg = await _register(app_client, "attempt4@example.com")
+    body = _restore_body(phone="+12025550104", license_num="FAKE-LIC-4")
+
+    resp = await app_client.post(RESTORE_URL, json=body, headers=_auth(reg["access_token"]))
+
+    assert resp.status_code == 200
+    assert await _attempts(db_session, reg) == []
+
+
+async def test_failed_recording_keeps_the_no_match_response(app_client, db_session, caplog):
+    """A storage error is logged without the entered values; the client still gets 404."""
+    from unittest.mock import patch
+
+    from sqlalchemy.exc import OperationalError
+
+    reg = await _register(app_client, "attempt5@example.com")
+    error = OperationalError("INSERT", {"phone": "+12025550105"}, Exception("+12025550105"))
+    with patch("app.services.legacy_credit_service.insert", side_effect=error):
+        resp = await app_client.post(
+            RESTORE_URL,
+            json=_restore_body(phone="+12025550105", license_num="FAKE-LIC-5"),
+            headers=_auth(reg["access_token"]),
+        )
+
+    assert resp.status_code == 404
+    assert "Could not record legacy restore miss" in caplog.text
+    assert "+12025550105" not in caplog.text
 
 
 # --- 4. Zero balance → 200 with restored_credits=0, legacy_user_id linked ---
