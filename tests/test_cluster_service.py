@@ -78,16 +78,16 @@ def _make_cluster_redis():
         return 1 if key in store or key in sets_store else 0
 
     async def mock_eval(script, numkeys, *args):
-        if numkeys == 1:
+        if numkeys == 2:
             # CLUSTER_GATE_LUA emulation
             key = args[0]
-            now = float(args[1])
-            interval = float(args[2])
+            now = float(args[2])
+            interval = float(args[3])
 
             last = store.get(key)
             if last is None or (now - float(last)) >= interval:
                 store[key] = str(now)
-                return 1
+                return 0
             else:
                 return math.ceil(interval - (now - float(last)))
 

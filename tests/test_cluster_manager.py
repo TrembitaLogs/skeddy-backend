@@ -62,6 +62,7 @@ def _make_device(
         timezone="America/New_York",
         latitude=latitude,
         longitude=longitude,
+        location_updated_at=datetime.now(UTC),
         offline_notified=offline_notified,
     )
 

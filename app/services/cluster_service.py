@@ -25,6 +25,9 @@ DEVICE_CLUSTER_KEY = "device_cluster:{device_id}"
 CLUSTER_KEY = "cluster:{cluster_id}"
 CLUSTER_MEMBERS_KEY = "cluster_members:{cluster_id}"
 CLUSTER_LAST_SEARCH_KEY = "cluster_last_search:{cluster_id}"
+# Set while a device that took a search slot waits for its next turn. Not in
+# _CLUSTER_KEY_PATTERNS: it expires by itself and must survive a cluster rebuild.
+DEVICE_SLOT_KEY = "cluster_device_slot:{device_id}"
 CLUSTER_TTL = 420  # 7 minutes
 
 # ---------------------------------------------------------------------------
@@ -32,18 +35,33 @@ CLUSTER_TTL = 420  # 7 minutes
 # ---------------------------------------------------------------------------
 
 CLUSTER_GATE_LUA = """
+-- KEYS[1] = cluster_last_search:{cluster_id}
+-- KEYS[2] = cluster_device_slot:{device_id}
+-- ARGV = now, search interval, key TTL, seconds until this device's next turn
+-- Returns 0 when the device takes the slot, else the seconds to wait.
 local key = KEYS[1]
 local now = tonumber(ARGV[1])
 local interval = tonumber(ARGV[2])
 local ttl = tonumber(ARGV[3])
 
+-- One turn per round, or a device that pings when each slot opens takes them all.
+-- The last second is free, for a device that pings slightly early.
+local own = redis.call('PTTL', KEYS[2])
+if own > 1000 then
+    return math.ceil(own / 1000)
+end
+
 local last = redis.call('GET', key)
 if last == false or (now - tonumber(last)) >= interval then
     redis.call('SET', key, tostring(now))
     redis.call('EXPIRE', key, ttl)
-    return 1
+    local turn_ms = math.floor(tonumber(ARGV[4]) * 1000)
+    if turn_ms > 0 then
+        redis.call('SET', KEYS[2], '1', 'PX', turn_ms)
+    end
+    return 0
 else
-    return math.ceil(interval - (now - tonumber(last)))
+    return math.max(1, math.ceil(interval - (now - tonumber(last))))
 end
 """
 
@@ -59,8 +77,18 @@ REMOVE_DEVICE_LUA = """
 -- ARGV[1] = device_id
 -- ARGV[2] = default CLUSTER_TTL
 
-redis.call('DEL', KEYS[1])
 redis.call('SREM', KEYS[3], ARGV[1])
+
+-- A penalized device keeps its status until it expires or the next rebuild, or
+-- stopping and starting the search would end the penalty. It is not among the
+-- active members, so their number stays.
+local dc_raw = redis.call('GET', KEYS[1])
+local was_active = 1
+if dc_raw and cjson.decode(dc_raw)['status'] == 'penalized' then
+    was_active = 0
+else
+    redis.call('DEL', KEYS[1])
+end
 
 local cluster_raw = redis.call('GET', KEYS[2])
 if not cluster_raw then
@@ -68,7 +96,7 @@ if not cluster_raw then
 end
 
 local cluster = cjson.decode(cluster_raw)
-local active = (cluster['active_members'] or 1) - 1
+local active = (cluster['active_members'] or 1) - was_active
 if active < 0 then active = 0 end
 
 if active <= 0 then
@@ -458,14 +486,16 @@ async def cluster_gate(
         now = time.time()
         result = await redis.eval(  # type: ignore[misc]
             CLUSTER_GATE_LUA,
-            1,
+            2,
             last_search_key,
+            DEVICE_SLOT_KEY.format(device_id=device_id),
             str(now),
             str(search_interval),
             str(CLUSTER_TTL),
+            str(search_interval * active_members),
         )
 
-        if result == 1:
+        if result == 0:
             # This device wins the search slot
             return {
                 "search": True,
