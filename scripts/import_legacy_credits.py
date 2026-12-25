@@ -56,9 +56,24 @@ MYSQL_QUERY = """
 # ---------------------------------------------------------------------------
 # PostgreSQL upsert
 # ---------------------------------------------------------------------------
+# An old user whose phone or license changed since the last import must not get a
+# second row: drop the unclaimed one, and skip users who already claimed.
+PG_DELETE_MOVED = text("""
+    DELETE FROM legacy_credits
+    WHERE old_user_id = :old_user_id AND claimed_at IS NULL
+      AND (phone_number, license_number) IS DISTINCT FROM
+          (CAST(:phone_number AS varchar), CAST(:license_number AS varchar))
+""")
+
 PG_UPSERT = text("""
     INSERT INTO legacy_credits (id, old_user_id, phone_number, license_number, name, email, balance)
-    VALUES (:id, :old_user_id, :phone_number, :license_number, :name, :email, :balance)
+    SELECT CAST(:id AS uuid), CAST(:old_user_id AS integer), CAST(:phone_number AS varchar),
+           CAST(:license_number AS varchar), CAST(:name AS varchar), CAST(:email AS varchar),
+           CAST(:balance AS integer)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM legacy_credits
+        WHERE old_user_id = CAST(:old_user_id AS integer) AND claimed_at IS NOT NULL
+    )
     ON CONFLICT (phone_number, license_number)
     DO UPDATE SET
         balance = EXCLUDED.balance,
@@ -147,6 +162,7 @@ def import_to_postgres(rows: list[dict], *, dry_run: bool = False) -> None:
     with engine.begin() as conn:
         for i in range(0, len(prepared), BATCH_SIZE):
             batch = prepared[i : i + BATCH_SIZE]
+            conn.execute(PG_DELETE_MOVED, batch)
             conn.execute(PG_UPSERT, batch)
             inserted += len(batch)
             print(f"  upserted {inserted}/{len(prepared)}...")
