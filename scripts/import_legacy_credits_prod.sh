@@ -34,7 +34,8 @@ echo "==> Copying into PostgreSQL container..."
 docker cp "$TSV_FILE" skeddy-db:/tmp/legacy.tsv
 
 echo "==> Importing into legacy_credits..."
-docker exec skeddy-db psql -U skeddy -d skeddy -c "
+# One transaction (psql -c), so a failure leaves the table as it was.
+docker exec skeddy-db psql -v ON_ERROR_STOP=1 -U skeddy -d skeddy -c "
 CREATE TEMP TABLE _staging (
   old_user_id INTEGER,
   phone_number VARCHAR(20),
@@ -44,10 +45,19 @@ CREATE TEMP TABLE _staging (
   balance INTEGER
 );
 COPY _staging FROM '/tmp/legacy.tsv' WITH (FORMAT text, NULL '\N');
+-- An old user whose phone or license changed since the last import must not get a
+-- second row: drop the unclaimed one, and skip users who already claimed.
+DELETE FROM legacy_credits lc USING _staging s
+WHERE lc.old_user_id = s.old_user_id AND lc.claimed_at IS NULL
+  AND (lc.phone_number, lc.license_number) IS DISTINCT FROM (s.phone_number, s.license_number);
 INSERT INTO legacy_credits (id, old_user_id, phone_number, license_number, name, email, balance)
 SELECT gen_random_uuid(), old_user_id, phone_number, license_number,
        NULLIF(name, '\N'), NULLIF(email, '\N'), balance
-FROM _staging
+FROM _staging s
+WHERE NOT EXISTS (
+  SELECT 1 FROM legacy_credits lc
+  WHERE lc.old_user_id = s.old_user_id AND lc.claimed_at IS NOT NULL
+)
 ON CONFLICT (phone_number, license_number)
 DO UPDATE SET
   balance = EXCLUDED.balance,

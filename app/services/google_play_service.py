@@ -39,7 +39,7 @@ class GooglePlayVerificationError(Exception):
 class GooglePurchaseResult:
     """Structured result from Google Play purchases.products.get API."""
 
-    order_id: str
+    order_id: str | None  # none for a promo code purchase
     purchase_state: int
     consumption_state: int
     acknowledgement_state: int
@@ -134,7 +134,8 @@ class GooglePlayService:
         consumption_state = response.get("consumptionState", 0)
 
         return GooglePurchaseResult(
-            order_id=response.get("orderId", ""),
+            # None, not "": the column is unique, and only NULLs may repeat.
+            order_id=response.get("orderId") or None,
             purchase_state=purchase_state,
             consumption_state=consumption_state,
             acknowledgement_state=response.get("acknowledgementState", 0),

@@ -122,7 +122,10 @@ async def charge_credits(
     Raises HTTPException(503) on row lock conflict.
     """
     stmt = (
-        select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update(nowait=True)
+        select(CreditBalance)
+        .where(CreditBalance.user_id == user_id)
+        .with_for_update(nowait=True)
+        .execution_options(populate_existing=True)
     )
     try:
         result = await db.execute(stmt)
@@ -289,7 +292,13 @@ async def add_credits(
     """
     await db.execute(text(f"SET LOCAL statement_timeout = '{ADD_CREDITS_STATEMENT_TIMEOUT}'"))
 
-    stmt = select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update()
+    # populate_existing: a row this session already loaded would keep its old balance.
+    stmt = (
+        select(CreditBalance)
+        .where(CreditBalance.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
     try:
         result = await db.execute(stmt)
@@ -405,7 +414,10 @@ async def refund_credits_in_txn(
         raise ValueError(f"Refund amount must be positive, got {amount}")
 
     stmt = (
-        select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update(nowait=True)
+        select(CreditBalance)
+        .where(CreditBalance.user_id == user_id)
+        .with_for_update(nowait=True)
+        .execution_options(populate_existing=True)
     )
     result = await db.execute(stmt)
     balance_row = result.scalar_one_or_none()
