@@ -15,6 +15,7 @@ from app.models.purchase_order import PurchaseOrder
 from app.models.user import User
 from app.services.credit_service import add_credits, charge_credits, refund_credits_in_txn
 from app.services.google_play_service import GooglePlayService
+from scripts import import_legacy_credits
 from scripts.import_legacy_credits import PG_DELETE_MOVED, PG_UPSERT
 
 
@@ -138,3 +139,16 @@ async def test_purchases_without_a_google_order_id_do_not_collide(db_session):
             )
         )
     await db_session.commit()
+
+
+def test_legacy_import_refuses_an_unencrypted_remote_host(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["import_legacy_credits.py"])
+    monkeypatch.setattr(import_legacy_credits, "MYSQL_PASSWORD", "x")
+    monkeypatch.setattr(import_legacy_credits, "MYSQL_HOST", "db.example.com")
+    connect = MagicMock()
+    monkeypatch.setattr(import_legacy_credits.pymysql, "connect", connect)
+
+    with pytest.raises(SystemExit):
+        import_legacy_credits.main()
+
+    connect.assert_not_called()
