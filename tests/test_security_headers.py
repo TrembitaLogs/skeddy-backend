@@ -37,7 +37,7 @@ async def test_admin_csp_includes_api_base_url_in_connect_src(app_client, monkey
 
     Without a `connect-src` directive, the browser falls back to default-src,
     which blocks cross-origin XHR/fetch — silently breaking the Swagger UI
-    "Try it out" button on /admin/api-docs.
+    "Try it out" button on /docs/swagger.
     """
     from app.middleware import security_headers as sh
 

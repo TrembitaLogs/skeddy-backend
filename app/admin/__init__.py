@@ -1,10 +1,6 @@
 """Admin panel setup module."""
 
-from typing import ClassVar
-
-from fastapi import FastAPI
-from sqladmin import Admin, BaseView, expose
-from starlette.responses import HTMLResponse, JSONResponse
+from sqladmin import Admin
 
 from app.admin.auth import ADMIN_SESSION_SECONDS, AdminAuth
 from app.admin.backup import BackupView
@@ -28,59 +24,6 @@ from app.admin.views import (
 )
 from app.config import settings
 from app.database import engine
-
-# Exact version + SRI: the CDN cannot swap the JS that runs with an admin session.
-# To upgrade, take the file hashes from
-# https://data.jsdelivr.com/v1/packages/npm/swagger-ui-dist@<version>?structure=flat
-SWAGGER_UI_CDN = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0"
-SWAGGER_UI_CSS_SRI = "sha256-frn1oSXkvJs/C3GGm2bRo9fFAfly9T1E75HCrmxb2l4="
-SWAGGER_UI_JS_SRI = "sha256-sWTFoiU15A2uCMACcWdKZ+Q37BlQmMVfzt+P+sesPIg="
-
-
-class ApiDocsView(BaseView):
-    """Swagger UI served inside admin panel with auth."""
-
-    name = "API Docs"
-    icon = "fa-solid fa-book"
-
-    # Set by setup_admin() to reference the main FastAPI app
-    _fastapi_app: ClassVar[FastAPI | None] = None
-
-    @expose("/api-docs", methods=["GET"])
-    async def api_docs(self, request):
-        return HTMLResponse(
-            f"""
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <title>Skeddy API Docs</title>
-                <link rel="stylesheet" href="{SWAGGER_UI_CDN}/swagger-ui.css"
-                    integrity="{SWAGGER_UI_CSS_SRI}" crossorigin="anonymous">
-            </head>
-            <body>
-                <div id="swagger-ui"></div>
-                <script src="{SWAGGER_UI_CDN}/swagger-ui-bundle.js"
-                    integrity="{SWAGGER_UI_JS_SRI}" crossorigin="anonymous"></script>
-                <script>
-                SwaggerUIBundle({{
-                    url: "/admin/api-openapi",
-                    dom_id: "#swagger-ui",
-                    presets: [
-                        SwaggerUIBundle.presets.apis,
-                        SwaggerUIBundle.SwaggerUIStandalonePreset
-                    ],
-                    layout: "BaseLayout"
-                }});
-                </script>
-            </body>
-            </html>
-            """
-        )
-
-    @expose("/api-openapi", methods=["GET"])
-    async def api_openapi(self, request):
-        assert ApiDocsView._fastapi_app is not None
-        return JSONResponse(content=ApiDocsView._fastapi_app.openapi())
 
 
 def setup_admin(app):
@@ -107,13 +50,9 @@ def setup_admin(app):
         title=f"Skeddy Admin v{settings.APP_VERSION}",
     )
 
-    # Store app reference for ApiDocsView to generate OpenAPI schema
-    ApiDocsView._fastapi_app = app
-
     # Register Dashboard and all ModelAdmin views
     admin.add_view(DashboardView)
     admin.add_view(ClusterMapView)
-    admin.add_view(ApiDocsView)
     admin.add_view(UserAdmin)
     admin.add_view(PairedDeviceAdmin)
     admin.add_view(SearchFiltersAdmin)
