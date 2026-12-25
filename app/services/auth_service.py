@@ -1,4 +1,5 @@
 import hashlib
+import ipaddress
 import json
 import logging
 import secrets
@@ -36,36 +37,73 @@ _ROUNDS = 12
 _BCRYPT_MAX_BYTES = 72
 
 # --- Account lockout Redis key schema ---
-# login_attempts:{email} → string counter
+# login_attempts:{email}:{network} → failures of one client network; locks it for 15 min
+# login_attempts:{email} → failures from everywhere; the ceiling for distributed guessing
+# login_attempts:admin:{ip} → admin panel, one counter only
 _LOGIN_ATTEMPTS_PREFIX = "login_attempts:"
-_LOCKOUT_THRESHOLD = 5  # failed attempts before the account locks
+_LOCKOUT_THRESHOLD = 5  # failed attempts before the client network locks
+_LOCKOUT_TOTAL_THRESHOLD = 100  # per email and counting window, from all networks
 _LOCKOUT_SECONDS = 900  # 15 min lockout
 _LOCKOUT_COUNTER_TTL = 3600  # counting window, from the first attempt
 
 
-async def reserve_login_attempt(redis: Redis, email: str) -> int | None:
+def client_network(ip: str) -> str:
+    """The unit that per-client counters use: an IPv4 address or an IPv6 /64.
+
+    One IPv6 client usually owns a whole /64, so a full address would not limit it.
+    """
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return "unknown"
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network((address, 64), strict=False).network_address)
+    return str(address)
+
+
+def _login_counters(email: str, ip: str | None) -> list[tuple[str, int]]:
+    """(key, threshold) pairs to count an attempt on, the one that locks first."""
+    key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
+    if ip is None:
+        return [(key, _LOCKOUT_THRESHOLD)]
+    return [
+        (f"{key}:{client_network(ip)}", _LOCKOUT_THRESHOLD),
+        (key, _LOCKOUT_TOTAL_THRESHOLD),
+    ]
+
+
+async def reserve_login_attempt(redis: Redis, email: str, ip: str | None = None) -> int | None:
     """Count this password attempt before the password is checked.
 
     Counting first makes the lockout hold under concurrent guesses: every
     request takes its own slot, so at most the threshold number of attempts
-    reach bcrypt. Raises HTTPException(429 ACCOUNT_LOCKED) past the first
-    threshold. Returns the attempt number, or None when Redis is unavailable.
+    reach bcrypt. Raises HTTPException(429 ACCOUNT_LOCKED) past a threshold.
+    With ``ip`` the low threshold applies to that client only, so a stranger
+    cannot lock the owner out alone. Returns the attempt number of the first
+    counter, or None when Redis is unavailable.
     """
-    key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
+    first: int | None = None
     try:
-        attempts = int(await redis.incr(key))
-        # NX: never extend a running lockout, but never leave the key without a TTL
-        await redis.expire(key, _LOCKOUT_COUNTER_TTL, nx=True)
+        for key, threshold in _login_counters(email, ip):
+            attempts = int(await redis.incr(key))
+            # NX: never extend a running lockout, but never leave the key without a TTL
+            await redis.expire(key, _LOCKOUT_COUNTER_TTL, nx=True)
+            # Raised before the next counter: a locked client must not use up the total.
+            if attempts > threshold:
+                raise HTTPException(status_code=429, detail="ACCOUNT_LOCKED")
+            if first is None:
+                first = attempts
     except RedisError:
         logger.warning("Redis unavailable for lockout check, allowing login")
         return None
-
-    if attempts > _LOCKOUT_THRESHOLD:
-        raise HTTPException(status_code=429, detail="ACCOUNT_LOCKED")
-    return attempts
+    return first
 
 
-async def record_failed_login(redis: Redis, email: str, attempts: int | None) -> None:
+async def record_failed_login(
+    redis: Redis, email: str, attempts: int | None, ip: str | None = None
+) -> None:
     """Start the lockout when a reserved attempt that failed reached the threshold.
 
     Failures below the threshold leave the TTL alone: the counter TTL is set at
@@ -75,38 +113,40 @@ async def record_failed_login(redis: Redis, email: str, attempts: int | None) ->
     if attempts is None or attempts < _LOCKOUT_THRESHOLD:
         return
     try:
-        await redis.expire(f"{_LOGIN_ATTEMPTS_PREFIX}{email}", _LOCKOUT_SECONDS)
+        await redis.expire(_login_counters(email, ip)[0][0], _LOCKOUT_SECONDS)
     except RedisError:
         logger.warning("Redis unavailable for login attempt tracking")
 
 
-async def release_login_attempt(redis: Redis, email: str, attempts: int | None) -> None:
+async def release_login_attempt(
+    redis: Redis, email: str, attempts: int | None, ip: str | None = None
+) -> None:
     """Give back a reserved attempt whose request failed before a password verdict.
 
     Keeps retries during a database outage from locking the account.
     """
     if attempts is None:
         return
-    key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
     try:
-        if await redis.decr(key) <= 0:
-            await redis.delete(key)
+        for key, _ in _login_counters(email, ip):
+            if await redis.decr(key) <= 0:
+                await redis.delete(key)
     except RedisError:
         logger.warning("Redis unavailable for releasing a login attempt")
 
 
-async def clear_login_attempts(redis: Redis, email: str) -> None:
-    """Clear failed login counter on successful login."""
-    key = f"{_LOGIN_ATTEMPTS_PREFIX}{email}"
+async def clear_login_attempts(redis: Redis, email: str, ip: str | None = None) -> None:
+    """Clear the failed login counters of this client and the total on successful login."""
     try:
-        await redis.delete(key)
+        await redis.delete(*(key for key, _ in _login_counters(email, ip)))
     except RedisError:
         logger.warning("Redis unavailable for clearing login attempts")
 
 
 # --- Password reset code Redis key schema (code-based) ---
-# reset_code:{email} → JSON {"code_hash": "sha256...", "attempts": 0}
-# reset_code:{email}:attempts → atomic attempt counter (same TTL as the code)
+# reset_code:{email}:{reset_id} → JSON {"code_hash": "sha256...", "attempts": 0, "issued_us": ...}
+# reset_code:{email} → the same record of the latest request, for clients that send no reset_id
+# {either key}:attempts → atomic attempt counter (same TTL as the code)
 _RESET_CODE_PREFIX = "reset_code:"
 
 # --- Email verification code Redis key schema (code-based) ---
@@ -115,8 +155,10 @@ _RESET_CODE_PREFIX = "reset_code:"
 _VERIFY_CODE_PREFIX = "verify_code:"
 
 # --- Failed code guesses across codes ---
-# code_failures:{reset|verify}:{address} → counter, one fixed 24 h window. A new
-# code gets a fresh per-code counter, so this one must survive a new code.
+# code_failures:{reset|verify}:{address}:{network} → guesses of one client network
+# code_failures:{reset|verify}:{address} → guesses from everywhere
+# One fixed 24 h window each. A new code gets a fresh per-code counter, so these
+# must survive a new code.
 _CODE_FAILURES_PREFIX = "code_failures:"
 _CODE_FAILURES_WINDOW = 86400
 
@@ -124,6 +166,11 @@ _CODE_FAILURES_WINDOW = 86400
 def _attempts_key(code_key: str) -> str:
     """Atomic attempt counter for a reset/verify code key (``{code_key}:attempts``)."""
     return f"{code_key}:attempts"
+
+
+def _reset_key(email: str, reset_id: str | None) -> str:
+    key = f"{_RESET_CODE_PREFIX}{email}"
+    return f"{key}:{reset_id}" if reset_id else key
 
 
 def hash_password(password: str) -> str:
@@ -136,7 +183,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 async def verify_reauth_password(
-    db: AsyncSession, redis: Redis, user: User, password: str
+    db: AsyncSession, redis: Redis, user: User, password: str, ip: str
 ) -> bool:
     """Re-check the password of a signed-in user under the same lockout as /login.
 
@@ -144,14 +191,14 @@ async def verify_reauth_password(
     On success holds FOR UPDATE on the user row until the caller commits, so a
     concurrent password reset cannot be overwritten with the old password.
     """
-    attempts = await reserve_login_attempt(redis, user.email)
+    attempts = await reserve_login_attempt(redis, user.email, ip)
     # FOR UPDATE at once: two requests upgrading from FOR SHARE would deadlock.
     if not verify_password(password, user.password_hash) or not await lock_password_if_current(
         db, user.id, user.password_hash, for_update=True
     ):
-        await record_failed_login(redis, user.email, attempts)
+        await record_failed_login(redis, user.email, attempts, ip)
         return False
-    await clear_login_attempts(redis, user.email)
+    await clear_login_attempts(redis, user.email, ip)
     return True
 
 
@@ -229,6 +276,47 @@ async def is_token_blacklisted(redis: Redis, jti: str) -> bool:
     return result > 0
 
 
+# --- Logout Redis key schema ---
+# sessions_revoked:{user_id} → epoch microseconds; access tokens minted earlier are dead.
+# TTL = access token lifetime, after which every such token has expired by itself.
+_SESSIONS_REVOKED_PREFIX = "sessions_revoked:"
+
+
+async def revoke_access_tokens(redis: Redis, user_id: UUID) -> None:
+    """End every access token issued to the user so far.
+
+    Call while holding lock_user_row: a token rotation in flight has then either
+    minted its access token before this moment or will find no refresh token.
+    """
+    await redis.setex(
+        f"{_SESSIONS_REVOKED_PREFIX}{user_id}",
+        settings.JWT_ACCESS_TOKEN_EXPIRE_HOURS * 3600,
+        str(epoch_us(datetime.now(UTC))),
+    )
+
+
+def issued_before(payload: dict, moment_us: int) -> bool:
+    """Whether the token was minted before the moment, in microseconds.
+
+    Whole-second iat cannot order a mint and a revocation of the same second.
+    """
+    iat_us = payload.get("iat_us")
+    if iat_us is not None:
+        return bool(iat_us < moment_us)
+    # Token from before iat_us existed: be strict, it expires within 24 h.
+    iat = payload.get("iat")
+    return iat is None or iat <= moment_us // 1_000_000
+
+
+async def is_token_revoked(redis: Redis, payload: dict) -> bool:
+    """Whether the token was blacklisted or its user logged out after it was minted."""
+    jti = payload.get("jti")
+    if jti and await is_token_blacklisted(redis, jti):
+        return True
+    revoked_at = await redis.get(f"{_SESSIONS_REVOKED_PREFIX}{payload.get('sub')}")
+    return revoked_at is not None and issued_before(payload, int(revoked_at))
+
+
 def create_refresh_token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -292,8 +380,8 @@ async def lock_live_session(db: AsyncSession, redis: Redis, user: User, token: s
     changed_at = await db.scalar(select(User.password_changed_at).where(User.id == user.id))
     if changed_at != user.password_changed_at:
         return False
-    jti = (decode_access_token(token) or {}).get("jti")
-    return jti is None or not await is_token_blacklisted(redis, jti)
+    payload = decode_access_token(token)
+    return payload is not None and not await is_token_revoked(redis, payload)
 
 
 async def set_password(db: AsyncSession, user: User, password_hash: str) -> datetime:
@@ -327,22 +415,27 @@ async def delete_user_refresh_tokens(db: AsyncSession, user_id: UUID) -> int:
     return result.rowcount
 
 
-async def store_reset_code(redis: Redis, email: str, code: str) -> None:
+async def store_reset_code(redis: Redis, email: str, code: str) -> str:
     """Store a password reset code hash in Redis with 15-minute TTL.
 
-    Any previous unused code for the same email is implicitly overwritten
-    because the key ``reset_code:{email}`` is the same.
+    Returns the reset_id of this request. The code is stored under that id, where
+    no other request can replace it, and under the email alone, where the next
+    request does: that copy serves clients that do not send a reset_id.
     """
-    code_hash = hashlib.sha256(code.encode()).hexdigest()
-    key = f"{_RESET_CODE_PREFIX}{email}"
-    # Reset the counter before publishing, so a stale exhausted counter never
-    # coexists with the new code.
-    await redis.set(_attempts_key(key), 0, ex=settings.RESET_CODE_TTL)
-    await redis.setex(
-        key,
-        settings.RESET_CODE_TTL,
-        json.dumps({"code_hash": code_hash, "attempts": 0}),
+    reset_id = secrets.token_urlsafe(16)
+    record = json.dumps(
+        {
+            "code_hash": hashlib.sha256(code.encode()).hexdigest(),
+            "attempts": 0,
+            "issued_us": epoch_us(datetime.now(UTC)),
+        }
     )
+    for key in (_reset_key(email, None), _reset_key(email, reset_id)):
+        # Reset the counter before publishing, so a stale exhausted counter never
+        # coexists with the new code.
+        await redis.set(_attempts_key(key), 0, ex=settings.RESET_CODE_TTL)
+        await redis.setex(key, settings.RESET_CODE_TTL, record)
+    return reset_id
 
 
 async def _verify_code(
@@ -352,6 +445,7 @@ async def _verify_code(
     *,
     max_attempts: int,
     failures_key: Callable[[dict], str],
+    ip: str,
     error_detail: str,
 ) -> dict:
     """Verify a 6-digit code against the stored hash.
@@ -359,7 +453,7 @@ async def _verify_code(
     Shared logic for both password-reset and email-verification flows.
     Increments the attempt counter on each wrong guess.  After
     ``max_attempts`` wrong attempts the code is invalidated.  ``failures_key``
-    names the daily counter for the stored record; a new code does not reset it.
+    names the daily counters for the stored record; a new code does not reset them.
 
     Returns the stored record that the code matched.
     Raises ``HTTPException(401)`` with the given ``error_detail`` on failure and
@@ -395,12 +489,18 @@ async def _verify_code(
         await redis.delete(key)
         raise HTTPException(status_code=401, detail=error_detail)
 
-    # Reserved before comparing, for the same reason as the counter above.
-    daily_key = f"{_CODE_FAILURES_PREFIX}{failures_key(data)}"
-    failures = int(await redis.incr(daily_key))
-    await redis.expire(daily_key, _CODE_FAILURES_WINDOW, nx=True)
-    if failures > settings.CODE_MAX_FAILURES_PER_DAY:
-        raise HTTPException(status_code=429, detail="TOO_MANY_ATTEMPTS")
+    # Reserved before comparing, for the same reason as the counter above. The
+    # client's own counter goes first: once spent, it must not use up the total.
+    total_key = f"{_CODE_FAILURES_PREFIX}{failures_key(data)}"
+    client_key = f"{total_key}:{client_network(ip)}"
+    for daily_key, limit in (
+        (client_key, settings.CODE_MAX_FAILURES_PER_DAY),
+        (total_key, settings.CODE_MAX_FAILURES_PER_DAY_TOTAL),
+    ):
+        failures = int(await redis.incr(daily_key))
+        await redis.expire(daily_key, _CODE_FAILURES_WINDOW, nx=True)
+        if failures > limit:
+            raise HTTPException(status_code=429, detail="TOO_MANY_ATTEMPTS")
 
     code_hash = hashlib.sha256(code.encode()).hexdigest()
 
@@ -413,27 +513,29 @@ async def _verify_code(
         raise HTTPException(status_code=401, detail=error_detail)
 
     # The caller proved access to the mailbox.
-    await redis.delete(daily_key)
+    await redis.delete(client_key, total_key)
     return data
 
 
-async def verify_reset_code(redis: Redis, email: str, code: str) -> bool:
-    """Verify a 6-digit password reset code against the stored hash."""
-    await _verify_code(
+async def verify_reset_code(
+    redis: Redis, email: str, code: str, *, ip: str, reset_id: str | None = None
+) -> dict:
+    """Verify a 6-digit password reset code; returns the stored record it matched."""
+    return await _verify_code(
         redis,
-        f"{_RESET_CODE_PREFIX}{email}",
+        _reset_key(email, reset_id),
         code,
         max_attempts=settings.RESET_CODE_MAX_ATTEMPTS,
         failures_key=lambda _: f"reset:{email}",
+        ip=ip,
         error_detail="INVALID_RESET_CODE",
     )
-    return True
 
 
-async def delete_reset_code(redis: Redis, email: str) -> None:
-    """Delete a reset code from Redis after successful password reset."""
-    key = f"{_RESET_CODE_PREFIX}{email}"
-    await redis.delete(key, _attempts_key(key))
+async def delete_reset_code(redis: Redis, email: str, reset_id: str | None = None) -> None:
+    """Delete a reset code and the latest-request copy after a successful reset."""
+    keys = {_reset_key(email, None), _reset_key(email, reset_id)}
+    await redis.delete(*keys, *map(_attempts_key, keys))
 
 
 async def store_verify_code(
@@ -467,7 +569,7 @@ async def store_verify_code(
 
 
 async def verify_verify_code(
-    redis: Redis, user_id: str, code: str, *, current_email: str
+    redis: Redis, user_id: str, code: str, *, current_email: str, ip: str
 ) -> str | None:
     """Verify a 6-digit email verification code against the stored hash.
 
@@ -487,6 +589,7 @@ async def verify_verify_code(
         max_attempts=settings.VERIFY_CODE_MAX_ATTEMPTS,
         # Per mailbox, not per user: +tag accounts share one budget.
         failures_key=lambda d: f"verify:{mailbox_address(pending_email(d) or current_email)}",
+        ip=ip,
         error_detail="INVALID_VERIFICATION_CODE",
     )
     pending = pending_email(data)

@@ -20,6 +20,8 @@ from app.services.auth_service import (
     verify_reset_code,
 )
 
+_IP = "203.0.113.1"
+
 # ===========================================================================
 # store_reset_code tests
 # ===========================================================================
@@ -46,8 +48,8 @@ async def test_store_reset_code_uses_correct_ttl(fake_redis):
 
     setex_calls = fake_redis.setex.call_args_list
     code_setex = [c for c in setex_calls if "reset_code:ttl@example.com" in str(c)]
-    assert len(code_setex) == 1
-    assert code_setex[0][0][1] == settings.RESET_CODE_TTL
+    assert len(code_setex) == 2  # under the reset_id and as the latest code
+    assert {c[0][1] for c in code_setex} == {settings.RESET_CODE_TTL}
 
 
 async def test_store_reset_code_overwrites_previous(fake_redis):
@@ -81,20 +83,20 @@ async def test_store_reset_code_different_emails_independent(fake_redis):
 # ===========================================================================
 
 
-async def test_verify_reset_code_valid_code_returns_true(fake_redis):
-    """verify_reset_code returns True for a valid code."""
+async def test_verify_reset_code_valid_code_returns_record(fake_redis):
+    """verify_reset_code returns the record of a valid code."""
     email = "valid@example.com"
     code = "847291"
     await store_reset_code(fake_redis, email, code)
 
-    result = await verify_reset_code(fake_redis, email, code)
-    assert result is True
+    result = await verify_reset_code(fake_redis, email, code, ip=_IP)
+    assert result["attempts"] == 0
 
 
 async def test_verify_reset_code_no_code_raises_401(fake_redis):
     """verify_reset_code raises 401 when no code exists for email."""
     with pytest.raises(HTTPException) as exc_info:
-        await verify_reset_code(fake_redis, "nocode@example.com", "123456")
+        await verify_reset_code(fake_redis, "nocode@example.com", "123456", ip=_IP)
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "INVALID_RESET_CODE"
@@ -106,7 +108,7 @@ async def test_verify_reset_code_wrong_code_increments_attempts(fake_redis):
     await store_reset_code(fake_redis, email, "847291")
 
     with pytest.raises(HTTPException):
-        await verify_reset_code(fake_redis, email, "000000")
+        await verify_reset_code(fake_redis, email, "000000", ip=_IP)
 
     stored = await fake_redis.get(f"reset_code:{email}")
     data = json.loads(stored)
@@ -127,7 +129,7 @@ async def test_verify_reset_code_5_wrong_attempts_deletes_code(fake_redis):
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await verify_reset_code(fake_redis, email, "847291")
+        await verify_reset_code(fake_redis, email, "847291", ip=_IP)
 
     assert exc_info.value.status_code == 401
     # Code should be deleted
@@ -183,7 +185,7 @@ async def test_parallel_wrong_guesses_cannot_exceed_attempt_cap(real_redis):
 
     async def attempt(code: str) -> str:
         try:
-            await verify_reset_code(real_redis, email, code)
+            await verify_reset_code(real_redis, email, code, ip=_IP)
             return "accepted"
         except HTTPException as exc:
             return str(exc.status_code)
@@ -215,7 +217,7 @@ async def test_new_reset_code_resets_attempt_counter(fake_redis):
 
     await store_reset_code(fake_redis, email, "222222")
 
-    assert await verify_reset_code(fake_redis, email, "222222") is True
+    assert await verify_reset_code(fake_redis, email, "222222", ip=_IP)
 
 
 async def test_failed_guess_does_not_resurrect_invalidated_code(real_redis):
@@ -246,7 +248,7 @@ async def test_failed_guess_does_not_resurrect_invalidated_code(real_redis):
             patch("app.services.auth_service.secrets.compare_digest", compare_while_cap_hit),
             pytest.raises(HTTPException),
         ):
-            await verify_reset_code(real_redis, email, "000000")
+            await verify_reset_code(real_redis, email, "000000", ip=_IP)
         assert await real_redis.get(key) is None
     finally:
         sync_redis.close()
@@ -271,7 +273,7 @@ async def test_guess_during_reissue_does_not_kill_new_code(fake_redis):
         await real_setex(k, ttl, value)
         if k == key:
             with pytest.raises(HTTPException):
-                await verify_reset_code(fake_redis, email, "000000")
+                await verify_reset_code(fake_redis, email, "000000", ip=_IP)
 
     fake_redis.setex.side_effect = setex_then_guess
     await store_reset_code(fake_redis, email, "222222")
@@ -293,6 +295,6 @@ async def test_code_stored_before_counter_existed_keeps_its_cap(fake_redis):
         patch("app.services.auth_service.time.time", return_value=10**10),
         pytest.raises(HTTPException),
     ):
-        await verify_reset_code(fake_redis, email, "000000")
+        await verify_reset_code(fake_redis, email, "000000", ip=_IP)
 
     assert json.loads(await fake_redis.get(key))["attempts"] == prior + 1

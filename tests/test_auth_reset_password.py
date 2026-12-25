@@ -290,7 +290,7 @@ async def test_reset_password_clears_login_lockout(app_client, fake_redis):
     """After a successful reset the user can log in at once with the new password."""
     email = "reset-unlock@example.com"
     await _register_user(app_client, email)
-    fake_redis._store[f"login_attempts:{email}"] = "5"
+    fake_redis._store[f"login_attempts:{email}:127.0.0.1"] = "5"
     await _store_reset_code_in_redis(fake_redis, email)
 
     response = await app_client.post(

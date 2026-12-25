@@ -24,7 +24,9 @@ from app.services.auth_service import (
     delete_user_refresh_tokens,
     epoch_us,
     hash_refresh_token,
+    lock_user_row,
     refresh_tokens,
+    revoke_access_tokens,
     set_password,
 )
 
@@ -281,7 +283,9 @@ class TestRefreshRotationRace:
             async def revoke(user_id=uid, delay=(i % 10) * 0.002):
                 await asyncio.sleep(delay)  # sweep the revocation across the rotation
                 async with maker() as s:
-                    if revocation == "logout":
+                    if revocation == "logout":  # the order of the endpoint
+                        await lock_user_row(s, user_id)
+                        await revoke_access_tokens(fake_redis, user_id)
                         await delete_user_refresh_tokens(s, user_id)
                     else:
                         await set_password(s, await s.get(User, user_id), "new-hash")
@@ -296,14 +300,17 @@ class TestRefreshRotationRace:
                         .all()
                     )
                     changed = (await s.get(User, uid)).password_changed_at
-                # Logout ends refresh tokens only; other access tokens live out their 24 h.
+                revoked_us = (
+                    int(fake_redis._store[f"sessions_revoked:{uid}"])
+                    if revocation == "logout"
+                    else epoch_us(changed)
+                )
                 access_ok = (
-                    revocation == "password_change"
-                    and rotated is not None
+                    rotated is not None
                     and pyjwt.decode(rotated["access_token"], options={"verify_signature": False})[
                         "iat_us"
                     ]
-                    >= epoch_us(changed)
+                    >= revoked_us
                 )
                 if rows or access_ok:
                     survivors.append((i, rows, access_ok))
@@ -474,7 +481,6 @@ class TestFcmRegisterRacingRevocation:
         self, app_client, db_session, fake_redis, monkeypatch, revocation
     ):
         from app.routers import fcm
-        from app.services.auth_service import blacklist_access_token
 
         reg = await _register(app_client, f"fcm-race-{revocation}@example.com")
         uid = UUID(reg["user_id"])
@@ -483,7 +489,7 @@ class TestFcmRegisterRacingRevocation:
 
         async def revoke_then_lock(db, redis, user, tok):
             if revocation == "logout":
-                await blacklist_access_token(fake_redis, token)
+                await revoke_access_tokens(fake_redis, uid)
             else:
                 from sqlalchemy import update
 

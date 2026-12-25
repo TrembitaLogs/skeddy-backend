@@ -122,34 +122,51 @@ async def test_logout_with_deleted_user_jwt_returns_401(app_client, db_session):
 # --- Access token blacklist (SKE-23) ---
 
 
-async def test_logout_blacklists_access_token(app_client, fake_redis):
-    """After logout, the access token JTI is added to the Redis blacklist."""
-    reg = await _register_and_get_tokens(app_client, email="blacklist@example.com")
-    token = reg["access_token"]
+async def test_logout_ends_access_tokens_of_other_sessions(app_client):
+    """Every access token minted before the logout dies; a later login works."""
+    email = "every-session@example.com"
+    first = await _register_and_get_tokens(app_client, email=email)
+    credentials = {"email": email, "password": _TEST_PASSWORD}
+    second = (await app_client.post("/api/v1/auth/login", json=credentials)).json()
 
-    # Decode to get the JTI
-    payload = pyjwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-    jti = payload["jti"]
-
-    # Logout
-    resp = await app_client.post(LOGOUT_URL, headers={"Authorization": f"Bearer {token}"})
+    resp = await app_client.post(
+        LOGOUT_URL, headers={"Authorization": f"Bearer {first['access_token']}"}
+    )
     assert resp.status_code == 200
 
-    # JTI should be in the fake_redis store
-    assert fake_redis._store.get(f"blacklist:{jti}") == "1"
+    for tokens in (first, second):
+        me = await app_client.get(
+            ME_URL, headers={"Authorization": f"Bearer {tokens['access_token']}"}
+        )
+        assert me.status_code == 401
+        assert me.json()["error"]["code"] == "TOKEN_REVOKED"
+
+    third = (await app_client.post("/api/v1/auth/login", json=credentials)).json()
+    me = await app_client.get(ME_URL, headers={"Authorization": f"Bearer {third['access_token']}"})
+    assert me.status_code == 200
 
 
-async def test_blacklisted_token_rejected_by_get_current_user(app_client, fake_redis):
-    """A blacklisted access token must be rejected with 401 TOKEN_REVOKED."""
+async def test_logout_does_not_touch_another_user(app_client):
+    reg = await _register_and_get_tokens(app_client, email="leaves@example.com")
+    other = await _register_and_get_tokens(app_client, email="stays@example.com")
+
+    await app_client.post(LOGOUT_URL, headers={"Authorization": f"Bearer {reg['access_token']}"})
+
+    me = await app_client.get(ME_URL, headers={"Authorization": f"Bearer {other['access_token']}"})
+    assert me.status_code == 200
+
+
+async def test_token_rejected_after_logout(app_client):
+    """The access token used for logout must be rejected with 401 TOKEN_REVOKED."""
     reg = await _register_and_get_tokens(app_client, email="revoked@example.com")
     token = reg["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Confirm the token works before blacklisting
+    # Confirm the token works before the logout
     me_resp = await app_client.get(ME_URL, headers=headers)
     assert me_resp.status_code == 200
 
-    # Logout (blacklists the token)
+    # Logout
     logout_resp = await app_client.post(LOGOUT_URL, headers=headers)
     assert logout_resp.status_code == 200
 
@@ -169,23 +186,21 @@ async def test_non_blacklisted_token_still_works(app_client):
     assert me_resp.json()["user_id"] == reg["user_id"]
 
 
-async def test_blacklist_entry_has_ttl(app_client, fake_redis):
-    """The blacklist Redis key should be set via setex (with TTL)."""
+async def test_revocation_entry_lives_as_long_as_access_tokens(app_client, fake_redis):
+    """The logout moment must outlive every token minted before it."""
     reg = await _register_and_get_tokens(app_client, email="ttl@example.com")
     token = reg["access_token"]
 
     await app_client.post(LOGOUT_URL, headers={"Authorization": f"Bearer {token}"})
 
-    # Verify setex was called with a positive TTL for the blacklist key
-    blacklist_calls = [
+    revoke_calls = [
         call
         for call in fake_redis.setex.call_args_list
-        if str(call[0][0]).startswith("blacklist:")
+        if str(call[0][0]).startswith("sessions_revoked:")
     ]
-    assert len(blacklist_calls) == 1
-    _key, ttl, _value = blacklist_calls[0][0]
-    assert ttl > 0
-    assert ttl <= settings.JWT_ACCESS_TOKEN_EXPIRE_HOURS * 3600
+    assert len(revoke_calls) == 1
+    _key, ttl, _value = revoke_calls[0][0]
+    assert ttl == settings.JWT_ACCESS_TOKEN_EXPIRE_HOURS * 3600
 
 
 async def test_redis_unavailable_on_blacklist_check_returns_503(
