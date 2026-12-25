@@ -44,8 +44,16 @@ MYSQL_USER = os.getenv("LEGACY_MYSQL_USER", "skeddy")
 MYSQL_PASSWORD = os.getenv("LEGACY_MYSQL_PASSWORD", "")
 MYSQL_DB = os.getenv("LEGACY_MYSQL_DB", "beta_skeddy")
 
+# Gifted credits only (no payment, no positive manual correction): balance 0, as in
+# import_legacy_credits_prod.sh, which explains the rule.
 MYSQL_QUERY = """
-    SELECT u.id, u.phone_number, u.license_number, p.name, p.public_email, ub.balance
+    SELECT u.id, u.phone_number, u.license_number, p.name, p.public_email,
+           IF(ub.balance > 0 AND NOT EXISTS (
+                SELECT 1 FROM billing b
+                WHERE b.user_id = u.id
+                  AND (b.event_name = 'Payment'
+                       OR (b.event_name = 'BillingCorrection' AND b.balance > 0))
+              ), 0, ub.balance) AS balance
     FROM user u
     LEFT JOIN profile p ON u.id = p.user_id
     LEFT JOIN user_balance ub ON u.id = ub.user_id
