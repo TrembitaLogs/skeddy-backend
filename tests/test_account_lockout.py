@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from redis.exceptions import RedisError
 
 from app.services.auth_service import (
+    _LOCKOUT_TOTAL_THRESHOLD,
     clear_login_attempts,
     record_failed_login,
     reserve_login_attempt,
@@ -82,6 +83,35 @@ class TestReserveLoginAttempt:
         assert await reserve_login_attempt(redis, "user@example.com") is None
 
 
+class TestLockoutPerClient:
+    """Run-5: a stranger's wrong passwords must not lock the owner out."""
+
+    @pytest.mark.asyncio
+    async def test_one_network_locks_only_itself(self):
+        redis = _make_redis()
+        for _ in range(5):
+            await reserve_login_attempt(redis, "user@example.com", "198.51.100.9")
+        for _ in range(200):
+            with pytest.raises(HTTPException):
+                await reserve_login_attempt(redis, "user@example.com", "198.51.100.9")
+
+        assert redis._store["login_attempts:user@example.com"] == "5"
+        assert await reserve_login_attempt(redis, "user@example.com", "203.0.113.1") == 1
+
+    @pytest.mark.asyncio
+    async def test_total_ceiling_locks_every_network(self):
+        redis = _make_redis({"login_attempts:user@example.com": str(_LOCKOUT_TOTAL_THRESHOLD)})
+        with pytest.raises(HTTPException) as exc_info:
+            await reserve_login_attempt(redis, "user@example.com", "203.0.113.1")
+        assert exc_info.value.detail == "ACCOUNT_LOCKED"
+
+    @pytest.mark.asyncio
+    async def test_lockout_time_starts_on_the_client_counter(self):
+        redis = _make_redis()
+        await record_failed_login(redis, "user@example.com", 5, "203.0.113.1")
+        redis.expire.assert_called_once_with("login_attempts:user@example.com:203.0.113.1", 900)
+
+
 class TestRecordFailedLogin:
     """Tests for record_failed_login function."""
 
@@ -145,7 +175,7 @@ class TestLockoutIntegration:
     @pytest.mark.asyncio
     async def test_login_returns_429_when_locked(self, app_client, fake_redis):
         """Login endpoint returns 429 when account is locked."""
-        fake_redis._store["login_attempts:locked@example.com"] = "5"
+        fake_redis._store["login_attempts:locked@example.com:127.0.0.1"] = "5"
         resp = await app_client.post(
             "/api/v1/auth/login",
             json={"email": "locked@example.com", "password": "any"},
@@ -172,17 +202,17 @@ class TestLockoutIntegration:
         db_session.add(user)
         await db_session.commit()
 
-        fake_redis._store["login_attempts:good@example.com"] = "3"
+        fake_redis._store["login_attempts:good@example.com:127.0.0.1"] = "3"
 
         resp = await app_client.post(
             "/api/v1/auth/login",
             json={"email": "good@example.com", "password": "correct123"},
         )
         assert resp.status_code == 200
-        assert "login_attempts:good@example.com" not in fake_redis._store
+        assert not [k for k in fake_redis._store if k.startswith("login_attempts:")]
 
 
-_KEY = "login_attempts:{}"
+_KEY = "login_attempts:{}:127.0.0.1"
 _PW = "securePass1"
 
 

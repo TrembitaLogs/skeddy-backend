@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import aiosmtplib
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -36,6 +36,7 @@ from app.schemas.auth import (
     RefreshRequest,
     RegisterRequest,
     RequestResetRequest,
+    RequestResetResponse,
     ResetPasswordRequest,
     VerifyEmailRequest,
 )
@@ -49,15 +50,18 @@ from app.services.auth_service import (
     delete_reset_code,
     delete_user_refresh_tokens,
     delete_verify_code,
+    epoch_us,
     get_dummy_hash,
     get_user_by_phone,
     hash_password,
     hash_refresh_token,
     lock_password_if_current,
+    lock_user_row,
     record_failed_login,
     refresh_tokens,
     release_login_attempt,
     reserve_login_attempt,
+    revoke_access_tokens,
     save_refresh_token,
     set_password,
     store_reset_code,
@@ -83,6 +87,11 @@ from app.utils.codes import generate_six_digit_code
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
 
 # NOTE: `request: Request` and `response: Response` parameters appear in every endpoint
 # because slowapi's @limiter.limit() decorator requires `request` for key extraction
@@ -186,14 +195,15 @@ async def login(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
 ):
+    client_ip = _client_ip(request)
     # Count the attempt before checking credentials (429 when locked)
-    attempts = await reserve_login_attempt(redis, body.email)
+    attempts = await reserve_login_attempt(redis, body.email, client_ip)
 
     # Find user by email
     try:
         result = await db.execute(select(User).where(User.email == body.email))
     except Exception:
-        await release_login_attempt(redis, body.email, attempts)
+        await release_login_attempt(redis, body.email, attempts, client_ip)
         raise
     user = result.scalar_one_or_none()
 
@@ -203,10 +213,9 @@ async def login(
     )
     if user and password_valid:
         password_valid = await lock_password_if_current(db, user.id, user.password_hash)
-    client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
     if not user or not password_valid:
-        await record_failed_login(redis, body.email, attempts)
+        await record_failed_login(redis, body.email, attempts, client_ip)
         logger.warning(
             "Login failed: invalid credentials",
             extra={"email": body.email, "ip": client_ip, "user_agent": user_agent},
@@ -214,7 +223,7 @@ async def login(
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 
     # Clear lockout counter on successful login
-    await clear_login_attempts(redis, body.email)
+    await clear_login_attempts(redis, body.email, client_ip)
 
     # Generate token pair
     access_token = create_access_token(user.id)
@@ -324,15 +333,20 @@ async def verify_email(
     pending_email = None
     if raw:
         data = json.loads(raw)
-        # Lowercased here too: codes stored before emails were normalized keep their case.
-        pending_email = (data.get("new_email") or "").lower() or None
+        pending_email = data.get("new_email")
 
     # For initial verification (no pending email change), check if already verified
     if not pending_email and current_user.email_verified:
         raise HTTPException(status_code=400, detail="ALREADY_VERIFIED")
 
     # Verify code (raises 401 on failure)
-    await verify_verify_code(redis, str(current_user.id), body.code)
+    pending_email = await verify_verify_code(
+        redis,
+        str(current_user.id),
+        body.code,
+        current_email=current_user.email,
+        ip=_client_ip(request),
+    )
 
     if pending_email:
         # Email change flow — update email, keep verified
@@ -414,7 +428,9 @@ async def change_email(
 
     The email is only updated after the code is confirmed via POST /auth/verify-email.
     """
-    if not await verify_reauth_password(redis, current_user, body.password):
+    if not await verify_reauth_password(
+        db, redis, current_user, body.password, _client_ip(request)
+    ):
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 
     # Check if new email is the same as current
@@ -429,6 +445,8 @@ async def change_email(
     # Store verification code with pending new_email
     code = generate_six_digit_code()
     await store_verify_code(redis, str(current_user.id), code, new_email=body.new_email)
+    # Release the user row lock of the password check before the slow SMTP call.
+    await db.commit()
 
     # Send verification code to the NEW email address
     try:
@@ -465,7 +483,7 @@ async def resend_verification(
 
     # Generate new verification code (overwrites previous in Redis)
     code = generate_six_digit_code()
-    await store_verify_code(redis, str(current_user.id), code)
+    await store_verify_code(redis, str(current_user.id), code, email=current_user.email)
 
     # Send verification email (failure must not break the endpoint)
     try:
@@ -500,7 +518,9 @@ async def change_password(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
 ):
-    if not await verify_reauth_password(redis, current_user, body.current_password):
+    if not await verify_reauth_password(
+        db, redis, current_user, body.current_password, _client_ip(request)
+    ):
         raise HTTPException(status_code=401, detail="INVALID_CURRENT_PASSWORD")
 
     await set_password(db, current_user, hash_password(body.new_password))
@@ -527,14 +547,17 @@ async def logout(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
-    credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
 ):
+    # Under the lock and first: /fcm/register checks it again under the same lock,
+    # so a registration in flight cannot bind a token after it is cleared below.
+    await lock_user_row(db, current_user.id)
+    try:
+        await revoke_access_tokens(redis, current_user.id)
+    except RedisError:
+        # Not a 200: the client would believe that its other sessions have ended.
+        raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
     await delete_user_refresh_tokens(db, current_user.id)
     await clear_fcm_token(db, current_user.id)
-    try:
-        await blacklist_access_token(redis, credentials.credentials)
-    except RedisError:
-        logger.warning("Redis unavailable during logout token blacklist — skipping")
     return OkResponse()
 
 
@@ -561,7 +584,9 @@ async def delete_account(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(require_redis),
 ):
-    if not await verify_reauth_password(redis, current_user, body.password):
+    if not await verify_reauth_password(
+        db, redis, current_user, body.password, _client_ip(request)
+    ):
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 
     # Blacklist the current access token so it cannot be reused after deletion
@@ -576,7 +601,7 @@ async def delete_account(
 
 @router.post(
     "/request-reset",
-    response_model=OkResponse,
+    response_model=RequestResetResponse,
     responses=responses_for(
         {
             422: ["VALIDATION_ERROR"],
@@ -600,10 +625,12 @@ async def request_reset(
     result = await db.execute(select(User).where(User.email == body.email))
     user = result.scalar_one_or_none()
 
-    if user:
-        code = generate_six_digit_code()
-        await store_reset_code(redis, body.email, code)
+    # Stored for unknown emails too (never sent): otherwise the attempt limits of
+    # /reset-password would answer 429 only for registered emails.
+    code = generate_six_digit_code()
+    reset_id = await store_reset_code(redis, body.email, code)
 
+    if user:
         try:
             await send_password_reset_code(body.email, code, user.language, db, redis)
         except (aiosmtplib.SMTPException, RedisError, OSError):
@@ -619,7 +646,7 @@ async def request_reset(
     logger.info("Password reset requested")
 
     # Always return 200 to prevent email enumeration
-    return OkResponse()
+    return RequestResetResponse(reset_id=reset_id)
 
 
 @router.post(
@@ -644,14 +671,22 @@ async def reset_password(
     redis: Redis = Depends(require_redis),
 ):
     # Verify reset code (raises 401 on failure)
-    await verify_reset_code(redis, body.email, body.code)
+    record = await verify_reset_code(
+        redis, body.email, body.code, ip=_client_ip(request), reset_id=body.reset_id
+    )
 
     # Find user by email
     result = await db.execute(select(User).where(User.email == body.email))
     user = result.scalar_one_or_none()
-    if user is None:
+    # Several codes can be live at once: a password change ends the older ones.
+    stale = (
+        user is not None
+        and user.password_changed_at is not None
+        and record.get("issued_us", 0) < epoch_us(user.password_changed_at)
+    )
+    if user is None or stale:
         # Code was valid but user doesn't exist (edge case: deleted between request-reset and reset)
-        await delete_reset_code(redis, body.email)
+        await delete_reset_code(redis, body.email, body.reset_id)
         raise HTTPException(status_code=401, detail="INVALID_RESET_CODE")
 
     # Ends refresh tokens and the Search device token: re-login everywhere.
@@ -659,10 +694,10 @@ async def reset_password(
     await db.commit()
 
     # Delete used reset code from Redis
-    await delete_reset_code(redis, body.email)
+    await delete_reset_code(redis, body.email, body.reset_id)
 
     # The user proved ownership of the email: lift any failed-login lockout.
-    await clear_login_attempts(redis, body.email)
+    await clear_login_attempts(redis, body.email, _client_ip(request))
 
     logger.info("Password reset completed for user %s", user.id)
     return OkResponse()
@@ -696,10 +731,10 @@ async def search_login_endpoint(
     """
     # A malformed timezone is not a password attempt: reject it before counting.
     validate_timezone(body.timezone)
-    # Shares the /login failed-attempt counter, so neither endpoint bypasses the lockout.
-    attempts = await reserve_login_attempt(redis, body.email)
+    client_ip = _client_ip(request)
+    # Shares the /login failed-attempt counters, so neither endpoint bypasses the lockout.
+    attempts = await reserve_login_attempt(redis, body.email, client_ip)
 
-    client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "unknown")
     try:
         device_token, user_id = await search_login(
@@ -712,18 +747,18 @@ async def search_login_endpoint(
         )
     except HTTPException as exc:
         if exc.detail == "INVALID_CREDENTIALS":
-            await record_failed_login(redis, body.email, attempts)
+            await record_failed_login(redis, body.email, attempts, client_ip)
         else:
-            await release_login_attempt(redis, body.email, attempts)
+            await release_login_attempt(redis, body.email, attempts, client_ip)
         logger.warning(
             "Search login failed",
             extra={"email": body.email, "ip": client_ip, "user_agent": user_agent},
         )
         raise
     except Exception:
-        await release_login_attempt(redis, body.email, attempts)
+        await release_login_attempt(redis, body.email, attempts, client_ip)
         raise
-    await clear_login_attempts(redis, body.email)
+    await clear_login_attempts(redis, body.email, client_ip)
     logger.info(
         "Search login successful",
         extra={"user_id": str(user_id), "ip": client_ip, "user_agent": user_agent},

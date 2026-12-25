@@ -102,12 +102,24 @@ class RequestResetRequest(BaseModel):
     email: NormalizedEmail
 
 
+class RequestResetResponse(BaseModel):
+    """Same shape for known and unknown emails."""
+
+    ok: bool = True
+    reset_id: str
+
+
 class ResetPasswordRequest(BaseModel):
     """Reset password with verification code schema."""
 
     email: NormalizedEmail
     code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
     new_password: PasswordStr
+    reset_id: str | None = Field(
+        None,
+        pattern=r"^[A-Za-z0-9_-]{22}$",
+        description="From the request-reset response. Without it the latest code applies.",
+    )
 
 
 class VerifyEmailRequest(BaseModel):

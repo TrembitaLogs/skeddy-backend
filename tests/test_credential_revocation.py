@@ -24,7 +24,9 @@ from app.services.auth_service import (
     delete_user_refresh_tokens,
     epoch_us,
     hash_refresh_token,
+    lock_user_row,
     refresh_tokens,
+    revoke_access_tokens,
     set_password,
 )
 
@@ -281,7 +283,9 @@ class TestRefreshRotationRace:
             async def revoke(user_id=uid, delay=(i % 10) * 0.002):
                 await asyncio.sleep(delay)  # sweep the revocation across the rotation
                 async with maker() as s:
-                    if revocation == "logout":
+                    if revocation == "logout":  # the order of the endpoint
+                        await lock_user_row(s, user_id)
+                        await revoke_access_tokens(fake_redis, user_id)
                         await delete_user_refresh_tokens(s, user_id)
                     else:
                         await set_password(s, await s.get(User, user_id), "new-hash")
@@ -296,14 +300,17 @@ class TestRefreshRotationRace:
                         .all()
                     )
                     changed = (await s.get(User, uid)).password_changed_at
-                # Logout ends refresh tokens only; other access tokens live out their 24 h.
+                revoked_us = (
+                    int(fake_redis._store[f"sessions_revoked:{uid}"])
+                    if revocation == "logout"
+                    else epoch_us(changed)
+                )
                 access_ok = (
-                    revocation == "password_change"
-                    and rotated is not None
+                    rotated is not None
                     and pyjwt.decode(rotated["access_token"], options={"verify_signature": False})[
                         "iat_us"
                     ]
-                    >= epoch_us(changed)
+                    >= revoked_us
                 )
                 if rows or access_ok:
                     survivors.append((i, rows, access_ok))
@@ -405,3 +412,101 @@ class TestLoginRacingPasswordChange:
             async with maker() as s:
                 await s.execute(delete(User).where(User.id == uid))
                 await s.commit()
+
+
+class TestReauthRacingPasswordChange:
+    """Run-5: a request that verified the old password must not act after a reset."""
+
+    @pytest.mark.parametrize("action", ["change-password", "delete-account"])
+    async def test_reset_during_bcrypt_wins(self, app_client, monkeypatch, action):
+        from sqlalchemy import delete
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+        from app.database import get_db
+        from app.main import app
+        from app.services import auth_service
+        from tests.conftest import _test_engine
+
+        maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+        async with maker() as s:
+            user = User(
+                email=f"reauth-race-{uuid4()}@example.com",
+                password_hash=auth_service.hash_password(_PASSWORD),
+            )
+            s.add(user)
+            await s.commit()
+            uid = user.id
+
+        async def real_db():
+            async with maker() as s:
+                yield s
+
+        real_verify = auth_service.verify_password
+
+        def racing_verify(password, hashed):
+            ok = real_verify(password, hashed)
+            TestLoginRacingPasswordChange._change_password_in_another_transaction(uid)
+            return ok
+
+        monkeypatch.setitem(app.dependency_overrides, get_db, real_db)
+        monkeypatch.setattr(auth_service, "verify_password", racing_verify)
+        headers = _bearer(create_access_token(uid))
+        try:
+            if action == "change-password":
+                resp = await app_client.post(
+                    CHANGE_PASSWORD_URL,
+                    json={"current_password": _PASSWORD, "new_password": _NEW_PASSWORD},
+                    headers=headers,
+                )
+            else:
+                resp = await app_client.request(
+                    "DELETE", "/api/v1/auth/account", json={"password": _PASSWORD}, headers=headers
+                )
+
+            assert resp.status_code == 401
+            async with maker() as s:
+                stored = await s.scalar(select(User.password_hash).where(User.id == uid))
+            assert stored == "rotated-hash"
+        finally:
+            async with maker() as s:
+                await s.execute(delete(User).where(User.id == uid))
+                await s.commit()
+
+
+class TestFcmRegisterRacingRevocation:
+    """Run-5: a registration already past authentication must not bind a token."""
+
+    @pytest.mark.parametrize("revocation", ["password_change", "logout"])
+    async def test_revoked_session_cannot_bind_a_token(
+        self, app_client, db_session, fake_redis, monkeypatch, revocation
+    ):
+        from app.routers import fcm
+
+        reg = await _register(app_client, f"fcm-race-{revocation}@example.com")
+        uid = UUID(reg["user_id"])
+        token = reg["access_token"]
+        real_lock = fcm.lock_live_session
+
+        async def revoke_then_lock(db, redis, user, tok):
+            if revocation == "logout":
+                await revoke_access_tokens(fake_redis, uid)
+            else:
+                from sqlalchemy import update
+
+                await db.execute(
+                    update(User)
+                    .where(User.id == uid)
+                    .values(password_changed_at=datetime.now(UTC))
+                    .execution_options(synchronize_session=False)
+                )
+            return await real_lock(db, redis, user, tok)
+
+        monkeypatch.setattr(fcm, "lock_live_session", revoke_then_lock)
+
+        resp = await app_client.post(
+            "/api/v1/fcm/register", json={"fcm_token": "attacker"}, headers=_bearer(token)
+        )
+
+        assert resp.status_code == 401
+        assert resp.json()["error"]["code"] == "TOKEN_REVOKED"
+        assert await _fcm_token(db_session, reg["user_id"]) is None
