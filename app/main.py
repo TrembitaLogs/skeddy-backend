@@ -30,6 +30,7 @@ from app.redis import close_redis, init_redis
 from app.routers.auth import router as auth_router
 from app.routers.credits import router as credits_router
 from app.routers.demo import router as demo_router
+from app.routers.docs import router as docs_router
 from app.routers.fcm import router as fcm_router
 from app.routers.filters import router as filters_router
 from app.routers.ping import router as ping_router
@@ -238,3 +239,4 @@ v1_router.include_router(ping_router)
 v1_router.include_router(rides_router)
 v1_router.include_router(search_router)
 app.include_router(v1_router, prefix="/api/v1")
+app.include_router(docs_router)
