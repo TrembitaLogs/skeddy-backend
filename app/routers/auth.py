@@ -324,15 +324,16 @@ async def verify_email(
     pending_email = None
     if raw:
         data = json.loads(raw)
-        # Lowercased here too: codes stored before emails were normalized keep their case.
-        pending_email = (data.get("new_email") or "").lower() or None
+        pending_email = data.get("new_email")
 
     # For initial verification (no pending email change), check if already verified
     if not pending_email and current_user.email_verified:
         raise HTTPException(status_code=400, detail="ALREADY_VERIFIED")
 
     # Verify code (raises 401 on failure)
-    await verify_verify_code(redis, str(current_user.id), body.code)
+    pending_email = await verify_verify_code(
+        redis, str(current_user.id), body.code, current_email=current_user.email
+    )
 
     if pending_email:
         # Email change flow — update email, keep verified
@@ -414,7 +415,7 @@ async def change_email(
 
     The email is only updated after the code is confirmed via POST /auth/verify-email.
     """
-    if not await verify_reauth_password(redis, current_user, body.password):
+    if not await verify_reauth_password(db, redis, current_user, body.password):
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 
     # Check if new email is the same as current
@@ -429,6 +430,8 @@ async def change_email(
     # Store verification code with pending new_email
     code = generate_six_digit_code()
     await store_verify_code(redis, str(current_user.id), code, new_email=body.new_email)
+    # Release the user row lock of the password check before the slow SMTP call.
+    await db.commit()
 
     # Send verification code to the NEW email address
     try:
@@ -465,7 +468,7 @@ async def resend_verification(
 
     # Generate new verification code (overwrites previous in Redis)
     code = generate_six_digit_code()
-    await store_verify_code(redis, str(current_user.id), code)
+    await store_verify_code(redis, str(current_user.id), code, email=current_user.email)
 
     # Send verification email (failure must not break the endpoint)
     try:
@@ -500,7 +503,7 @@ async def change_password(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
 ):
-    if not await verify_reauth_password(redis, current_user, body.current_password):
+    if not await verify_reauth_password(db, redis, current_user, body.current_password):
         raise HTTPException(status_code=401, detail="INVALID_CURRENT_PASSWORD")
 
     await set_password(db, current_user, hash_password(body.new_password))
@@ -529,12 +532,14 @@ async def logout(
     redis: Redis = Depends(get_redis),
     credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
 ):
-    await delete_user_refresh_tokens(db, current_user.id)
-    await clear_fcm_token(db, current_user.id)
+    # Blacklist first: /fcm/register checks it again under the user row lock, so
+    # a registration in flight cannot bind a token after it is cleared below.
     try:
         await blacklist_access_token(redis, credentials.credentials)
     except RedisError:
         logger.warning("Redis unavailable during logout token blacklist — skipping")
+    await delete_user_refresh_tokens(db, current_user.id)
+    await clear_fcm_token(db, current_user.id)
     return OkResponse()
 
 
@@ -561,7 +566,7 @@ async def delete_account(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(require_redis),
 ):
-    if not await verify_reauth_password(redis, current_user, body.password):
+    if not await verify_reauth_password(db, redis, current_user, body.password):
         raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS")
 
     # Blacklist the current access token so it cannot be reused after deletion
@@ -600,10 +605,12 @@ async def request_reset(
     result = await db.execute(select(User).where(User.email == body.email))
     user = result.scalar_one_or_none()
 
-    if user:
-        code = generate_six_digit_code()
-        await store_reset_code(redis, body.email, code)
+    # Stored for unknown emails too (never sent): otherwise the attempt limits of
+    # /reset-password would answer 429 only for registered emails.
+    code = generate_six_digit_code()
+    await store_reset_code(redis, body.email, code)
 
+    if user:
         try:
             await send_password_reset_code(body.email, code, user.language, db, redis)
         except (aiosmtplib.SMTPException, RedisError, OSError):

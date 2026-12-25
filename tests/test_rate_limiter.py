@@ -182,3 +182,46 @@ async def test_unlimited_endpoint_has_no_rate_limit_headers(client):
     assert response.status_code == 200
     assert "X-RateLimit-Limit" not in response.headers
     assert "X-RateLimit-Remaining" not in response.headers
+
+
+# --- Run-5: one bucket per endpoint and per user ---
+
+
+async def test_encoded_newline_in_path_shares_the_bucket():
+    """/path and /path%0A reach one endpoint, so they must share one counter."""
+    from app.middleware.rate_limiter import limiter as production
+
+    test_limiter = Limiter(
+        key_func=lambda request: "ip",
+        storage_uri="memory://",
+        key_style=production._key_style,
+    )
+    test_app = FastAPI()
+    test_app.state.limiter = test_limiter
+    test_app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
+    @test_app.get("/limited")
+    @test_limiter.limit("2/minute")
+    async def limited(request: Request):
+        return {"ok": True}
+
+    async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as c:
+        codes = [(await c.get(p)).status_code for p in ("/limited", "/limited%0A", "/limited%0A")]
+
+    assert codes == [200, 200, 429]
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "bearer", "BEARER"])
+def test_user_key_ignores_the_case_of_the_scheme(scheme):
+    from uuid import uuid4
+
+    from app.middleware.rate_limiter import get_user_key
+    from app.services.auth_service import create_access_token
+
+    user_id = uuid4()
+    header = f"{scheme} {create_access_token(user_id)}".encode()
+    request = Request(
+        {"type": "http", "headers": [(b"authorization", header)], "client": ("1.2.3.4", 1)}
+    )
+
+    assert get_user_key(request) == f"user:{user_id}"

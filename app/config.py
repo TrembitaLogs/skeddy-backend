@@ -109,6 +109,8 @@ class Settings(BaseSettings):
     RESET_CODE_MAX_ATTEMPTS: int = 5
     VERIFY_CODE_TTL: int = 1800  # 30 minutes
     VERIFY_CODE_MAX_ATTEMPTS: int = 5
+    # Wrong reset or verification codes per address in 24 h, across all codes
+    CODE_MAX_FAILURES_PER_DAY: int = 30
 
     # Device token expiry (days)
     DEVICE_TOKEN_EXPIRE_DAYS: int = 90

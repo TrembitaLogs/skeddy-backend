@@ -24,6 +24,7 @@ from typing import Any
 import jwt
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.security.utils import get_authorization_scheme_param
 from redis.exceptions import RedisError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
@@ -136,6 +137,8 @@ limiter: ResilientLimiter = ResilientLimiter(
     key_func=get_remote_address,
     storage_uri=settings.redis_dsn,
     headers_enabled=True,
+    # Not "url": /path and /path%0A reach the same endpoint but would count apart.
+    key_style="endpoint",
 )
 
 
@@ -158,10 +161,10 @@ def get_user_key(request: Request) -> str:
     per-user rate limit buckets.
     Falls back to IP-based limiting if the token is missing, expired, or invalid.
     """
-    auth = request.headers.get("authorization", "")
-    if auth.startswith("Bearer "):
+    # Same parsing as HTTPBearer, which accepts the scheme in any letter case.
+    scheme, token = get_authorization_scheme_param(request.headers.get("authorization"))
+    if scheme.lower() == "bearer":
         try:
-            token = auth[7:]
             payload = jwt.decode(
                 token,
                 settings.JWT_SECRET,

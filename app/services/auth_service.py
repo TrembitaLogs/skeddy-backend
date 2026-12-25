@@ -4,6 +4,7 @@ import logging
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID
@@ -22,6 +23,7 @@ from app.models.accept_failure import AcceptFailure
 from app.models.paired_device import PairedDevice
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
+from app.services.email_service import mailbox_address
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +114,12 @@ _RESET_CODE_PREFIX = "reset_code:"
 # verify_code:{user_id}:attempts → atomic attempt counter (same TTL as the code)
 _VERIFY_CODE_PREFIX = "verify_code:"
 
+# --- Failed code guesses across codes ---
+# code_failures:{reset|verify}:{address} → counter, one fixed 24 h window. A new
+# code gets a fresh per-code counter, so this one must survive a new code.
+_CODE_FAILURES_PREFIX = "code_failures:"
+_CODE_FAILURES_WINDOW = 86400
+
 
 def _attempts_key(code_key: str) -> str:
     """Atomic attempt counter for a reset/verify code key (``{code_key}:attempts``)."""
@@ -127,13 +135,20 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode()[:_BCRYPT_MAX_BYTES], hashed_password.encode())
 
 
-async def verify_reauth_password(redis: Redis, user: User, password: str) -> bool:
+async def verify_reauth_password(
+    db: AsyncSession, redis: Redis, user: User, password: str
+) -> bool:
     """Re-check the password of a signed-in user under the same lockout as /login.
 
     Raises 429 ACCOUNT_LOCKED when locked; returns False on a wrong password.
+    On success holds FOR UPDATE on the user row until the caller commits, so a
+    concurrent password reset cannot be overwritten with the old password.
     """
     attempts = await reserve_login_attempt(redis, user.email)
-    if not verify_password(password, user.password_hash):
+    # FOR UPDATE at once: two requests upgrading from FOR SHARE would deadlock.
+    if not verify_password(password, user.password_hash) or not await lock_password_if_current(
+        db, user.id, user.password_hash, for_update=True
+    ):
         await record_failed_login(redis, user.email, attempts)
         return False
     await clear_login_attempts(redis, user.email)
@@ -251,17 +266,34 @@ async def lock_user_row(db: AsyncSession, user_id: UUID) -> None:
     await db.execute(select(User.id).where(User.id == user_id).with_for_update())
 
 
-async def lock_password_if_current(db: AsyncSession, user_id: UUID, verified_hash: str) -> bool:
+async def lock_password_if_current(
+    db: AsyncSession, user_id: UUID, verified_hash: str, *, for_update: bool = False
+) -> bool:
     """FOR SHARE on the user row, then confirm the hash just verified is still stored.
 
     Call after a successful password check and keep the transaction open until
     the new token commits. A password change that committed during bcrypt makes
     this return False; one that starts later waits and then deletes the token.
+    Pass for_update when the same transaction goes on to write the user row.
     """
     current = await db.scalar(
-        select(User.password_hash).where(User.id == user_id).with_for_update(read=True)
+        select(User.password_hash).where(User.id == user_id).with_for_update(read=not for_update)
     )
     return current == verified_hash
+
+
+async def lock_live_session(db: AsyncSession, redis: Redis, user: User, token: str) -> bool:
+    """Lock the user row, then confirm the session that get_current_user accepted is still live.
+
+    For writes that a password change or logout must undo: without the lock, a
+    request already past authentication can write after the revocation.
+    """
+    await lock_user_row(db, user.id)
+    changed_at = await db.scalar(select(User.password_changed_at).where(User.id == user.id))
+    if changed_at != user.password_changed_at:
+        return False
+    jti = (decode_access_token(token) or {}).get("jti")
+    return jti is None or not await is_token_blacklisted(redis, jti)
 
 
 async def set_password(db: AsyncSession, user: User, password_hash: str) -> datetime:
@@ -314,22 +346,30 @@ async def store_reset_code(redis: Redis, email: str, code: str) -> None:
 
 
 async def _verify_code(
-    redis: Redis, key: str, code: str, *, max_attempts: int, error_detail: str
-) -> bool:
+    redis: Redis,
+    key: str,
+    code: str,
+    *,
+    max_attempts: int,
+    failures_key: Callable[[dict], str],
+    error_detail: str,
+) -> dict:
     """Verify a 6-digit code against the stored hash.
 
     Shared logic for both password-reset and email-verification flows.
     Increments the attempt counter on each wrong guess.  After
-    ``max_attempts`` wrong attempts the code is invalidated.
+    ``max_attempts`` wrong attempts the code is invalidated.  ``failures_key``
+    names the daily counter for the stored record; a new code does not reset it.
 
-    Returns ``True`` when the code is valid.
-    Raises ``HTTPException(401)`` with the given ``error_detail`` on failure.
+    Returns the stored record that the code matched.
+    Raises ``HTTPException(401)`` with the given ``error_detail`` on failure and
+    ``HTTPException(429)`` during backoff or once the daily limit is spent.
     """
     raw = await redis.get(key)
     if raw is None:
         raise HTTPException(status_code=401, detail=error_detail)
 
-    data = json.loads(raw)
+    data: dict = json.loads(raw)
 
     if data["attempts"] >= max_attempts:
         await redis.delete(key)
@@ -355,6 +395,13 @@ async def _verify_code(
         await redis.delete(key)
         raise HTTPException(status_code=401, detail=error_detail)
 
+    # Reserved before comparing, for the same reason as the counter above.
+    daily_key = f"{_CODE_FAILURES_PREFIX}{failures_key(data)}"
+    failures = int(await redis.incr(daily_key))
+    await redis.expire(daily_key, _CODE_FAILURES_WINDOW, nx=True)
+    if failures > settings.CODE_MAX_FAILURES_PER_DAY:
+        raise HTTPException(status_code=429, detail="TOO_MANY_ATTEMPTS")
+
     code_hash = hashlib.sha256(code.encode()).hexdigest()
 
     if not secrets.compare_digest(code_hash, data["code_hash"]):
@@ -365,18 +412,22 @@ async def _verify_code(
         await redis.set(key, json.dumps(data), xx=True, keepttl=True)
         raise HTTPException(status_code=401, detail=error_detail)
 
-    return True
+    # The caller proved access to the mailbox.
+    await redis.delete(daily_key)
+    return data
 
 
 async def verify_reset_code(redis: Redis, email: str, code: str) -> bool:
     """Verify a 6-digit password reset code against the stored hash."""
-    return await _verify_code(
+    await _verify_code(
         redis,
         f"{_RESET_CODE_PREFIX}{email}",
         code,
         max_attempts=settings.RESET_CODE_MAX_ATTEMPTS,
+        failures_key=lambda _: f"reset:{email}",
         error_detail="INVALID_RESET_CODE",
     )
+    return True
 
 
 async def delete_reset_code(redis: Redis, email: str) -> None:
@@ -386,18 +437,27 @@ async def delete_reset_code(redis: Redis, email: str) -> None:
 
 
 async def store_verify_code(
-    redis: Redis, user_id: str, code: str, *, new_email: str | None = None
+    redis: Redis,
+    user_id: str,
+    code: str,
+    *,
+    email: str | None = None,
+    new_email: str | None = None,
 ) -> None:
     """Store an email verification code hash in Redis with 30-minute TTL.
 
     Any previous unused code for the same user is implicitly overwritten
     because the key ``verify_code:{user_id}`` is the same.
 
+    ``email`` is the current address that an initial verification code was sent
+    to; the code then confirms only that address.
     If ``new_email`` is provided, it is stored alongside the code so that
     ``verify-email`` can apply the email change upon successful verification.
     """
     code_hash = hashlib.sha256(code.encode()).hexdigest()
     data: dict = {"code_hash": code_hash, "attempts": 0}
+    if email is not None:
+        data["email"] = email
     if new_email is not None:
         data["new_email"] = new_email
     key = f"{_VERIFY_CODE_PREFIX}{user_id}"
@@ -406,15 +466,33 @@ async def store_verify_code(
     await redis.setex(key, settings.VERIFY_CODE_TTL, json.dumps(data))
 
 
-async def verify_verify_code(redis: Redis, user_id: str, code: str) -> bool:
-    """Verify a 6-digit email verification code against the stored hash."""
-    return await _verify_code(
+async def verify_verify_code(
+    redis: Redis, user_id: str, code: str, *, current_email: str
+) -> str | None:
+    """Verify a 6-digit email verification code against the stored hash.
+
+    Returns the pending new email that the code confirms, or None when it
+    confirms ``current_email``. Callers must use this value, not an earlier read:
+    a concurrent request can replace the stored code in between.
+    """
+
+    def pending_email(data: dict) -> str | None:
+        # Lowercased here too: codes stored before emails were normalized keep their case.
+        return (data.get("new_email") or "").lower() or None
+
+    data = await _verify_code(
         redis,
         f"{_VERIFY_CODE_PREFIX}{user_id}",
         code,
         max_attempts=settings.VERIFY_CODE_MAX_ATTEMPTS,
+        # Per mailbox, not per user: +tag accounts share one budget.
+        failures_key=lambda d: f"verify:{mailbox_address(pending_email(d) or current_email)}",
         error_detail="INVALID_VERIFICATION_CODE",
     )
+    pending = pending_email(data)
+    if pending is None and data.get("email") not in (None, current_email):
+        raise HTTPException(status_code=401, detail="INVALID_VERIFICATION_CODE")
+    return pending
 
 
 async def delete_verify_code(redis: Redis, user_id: str) -> None:
