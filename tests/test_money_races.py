@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select, text, update
 
 from app.models.credit_balance import CreditBalance
-from app.models.credit_transaction import TransactionType
+from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.legacy_credit import LegacyCredit
 from app.models.purchase_order import PurchaseOrder
 from app.models.user import User
@@ -82,7 +82,8 @@ async def _import_python(db, row: dict) -> None:
 async def _import_shell(db, row: dict) -> None:
     """Run the SQL of the production script, with the COPY replaced by one INSERT."""
     script = Path("scripts/import_legacy_credits_prod.sh").read_text()
-    sql = script.split('-d skeddy -c "\n')[1].split("SELECT count(*) AS total")[0]
+    head, tail = script.split("cat <<'SQL'\n")[1:]
+    sql = head.split("SQL\n")[0] + tail.split("\\.\n")[1].split("SELECT count(*) AS total")[0]
     await db.execute(text("DROP TABLE IF EXISTS _staging"))
     for statement in sql.split(";\n"):
         if statement.startswith("COPY"):
@@ -114,6 +115,29 @@ async def test_reimport_keeps_one_row_per_old_user(db_session, run_import, claim
     )
     first = (1, "+1", 10) if claimed else (1, "+2", 20)
     assert [tuple(r) for r in rows] == [first, (2, "+3", 30)]
+
+
+async def test_final_import_closes_credits_already_restored_by_a_moved_account(db_session):
+    """An account moved from another stack must not leave its old record claimable."""
+    user = User(email=f"{uuid.uuid4()}@example.com", password_hash="x", legacy_user_id=1)
+    db_session.add(user)
+    await db_session.flush()
+    db_session.add(
+        CreditTransaction(
+            user_id=user.id, type=TransactionType.LEGACY_IMPORT, amount=10, balance_after=10
+        )
+    )
+    await db_session.flush()
+
+    await _import_shell(db_session, _row(1, "+1", 10))
+    await _import_shell(db_session, _row(2, "+3", 30))
+
+    rows = await db_session.execute(
+        select(LegacyCredit.balance, LegacyCredit.claimed_at.is_not(None)).order_by(
+            LegacyCredit.old_user_id
+        )
+    )
+    assert [tuple(r) for r in rows] == [(0, True), (30, False)]
 
 
 async def test_purchases_without_a_google_order_id_do_not_collide(db_session):

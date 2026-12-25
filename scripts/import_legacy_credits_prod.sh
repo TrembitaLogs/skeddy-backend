@@ -1,41 +1,58 @@
 #!/usr/bin/env bash
-# Re-import legacy credits from old MySQL into production PostgreSQL.
-# Run on the production server: bash scripts/import_legacy_credits_prod.sh
+# Import credit balances from the old MySQL database into legacy_credits.
 #
-# Safe to re-run: uses ON CONFLICT and skips already claimed records.
+# Usage:
+#   LEGACY_MYSQL_CMD="ssh <old-db-host> mysql <database>" \
+#   PSQL_CMD="ssh <app-host> docker exec -i skeddy-db psql -U skeddy -d skeddy" \
+#   bash scripts/import_legacy_credits_prod.sh
+#
+# LEGACY_MYSQL_CMD runs over SSH, so the data is encrypted on the way and no
+# password is passed here. PSQL_CMD defaults to the container on this host.
+#
+# Old users who only ever had gifted credits get balance 0: they receive the new
+# registration bonus instead. The row stays, so their restore still finds a match.
+#
+# Safe to re-run: skips already claimed records.
 set -euo pipefail
+umask 077
 
-MYSQL_HOST="${LEGACY_MYSQL_HOST:-10.136.12.30}"
-MYSQL_PORT="${LEGACY_MYSQL_PORT:-3306}"
-MYSQL_USER="${LEGACY_MYSQL_USER:?Set LEGACY_MYSQL_USER}"
-MYSQL_PASS="${LEGACY_MYSQL_PASS:?Set LEGACY_MYSQL_PASS}"
-MYSQL_DB="${LEGACY_MYSQL_DB:-beta_skeddy}"
+: "${LEGACY_MYSQL_CMD:?Set LEGACY_MYSQL_CMD}"
+PSQL_CMD="${PSQL_CMD:-docker exec -i skeddy-db psql -U skeddy -d skeddy}"
 
-TSV_FILE="/tmp/legacy_credits_export.tsv"
+DATA_FILE="$(mktemp)"
+trap 'rm -f "$DATA_FILE"' EXIT
 
-echo "==> Exporting from MySQL ${MYSQL_HOST}:${MYSQL_PORT}/${MYSQL_DB}..."
-mysql -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u "$MYSQL_USER" -p"$MYSQL_PASS" "$MYSQL_DB" \
-  --batch --skip-column-names -e "
-    SELECT u.id, u.phone_number, u.license_number,
-           IFNULL(NULLIF(TRIM(p.name),''), '\\\\N'),
-           IFNULL(NULLIF(TRIM(p.public_email),''), '\\\\N'),
-           IFNULL(ub.balance, 0)
-    FROM user u
-    LEFT JOIN profile p ON u.id = p.user_id
-    LEFT JOIN user_balance ub ON u.id = ub.user_id
-    WHERE u.phone_number IS NOT NULL AND u.phone_number != ''
-      AND u.license_number IS NOT NULL AND u.license_number != ''
-  " 2>/dev/null > "$TSV_FILE"
+echo "==> Exporting from MySQL..."
+# A payment or a positive manual correction keeps the balance. Accounts opened
+# before 2021 got their gift as such a correction and earlier purchases are not on
+# record, so they keep it too.
+$LEGACY_MYSQL_CMD --default-character-set=utf8mb4 --batch --skip-column-names > "$DATA_FILE" <<'SQL'
+SET SESSION TRANSACTION READ ONLY;
+SELECT u.id, TRIM(u.phone_number), TRIM(u.license_number),
+       IFNULL(TRIM(p.name), ''), IFNULL(TRIM(p.public_email), ''),
+       IF(IFNULL(ub.balance, 0) > 0 AND NOT EXISTS (
+            SELECT 1 FROM billing b
+            WHERE b.user_id = u.id
+              AND (b.event_name = 'Payment'
+                   OR (b.event_name = 'BillingCorrection' AND b.balance > 0))
+          ), 0, IFNULL(ub.balance, 0))
+FROM user u
+LEFT JOIN profile p ON u.id = p.user_id
+LEFT JOIN user_balance ub ON u.id = ub.user_id
+WHERE TRIM(u.phone_number) != '' AND TRIM(u.license_number) != '';
+SQL
 
-ROWS=$(wc -l < "$TSV_FILE")
+ROWS=$(wc -l < "$DATA_FILE" | tr -d ' ')
 echo "==> Exported ${ROWS} rows"
-
-echo "==> Copying into PostgreSQL container..."
-docker cp "$TSV_FILE" skeddy-db:/tmp/legacy.tsv
+if [ "$ROWS" -eq 0 ]; then
+  echo "ERROR: nothing exported, legacy_credits is not changed" >&2
+  exit 1
+fi
 
 echo "==> Importing into legacy_credits..."
-# One transaction (psql -c), so a failure leaves the table as it was.
-docker exec skeddy-db psql -v ON_ERROR_STOP=1 -U skeddy -d skeddy -c "
+# One transaction (-1), so a failure leaves the table as it was.
+{
+  cat <<'SQL'
 CREATE TEMP TABLE _staging (
   old_user_id INTEGER,
   phone_number VARCHAR(20),
@@ -44,7 +61,11 @@ CREATE TEMP TABLE _staging (
   email VARCHAR(255),
   balance INTEGER
 );
-COPY _staging FROM '/tmp/legacy.tsv' WITH (FORMAT text, NULL '\N');
+COPY _staging FROM STDIN;
+SQL
+  cat "$DATA_FILE"
+  cat <<'SQL'
+\.
 -- An old user whose phone or license changed since the last import must not get a
 -- second row: drop the unclaimed one, and skip users who already claimed.
 DELETE FROM legacy_credits lc USING _staging s
@@ -52,7 +73,7 @@ WHERE lc.old_user_id = s.old_user_id AND lc.claimed_at IS NULL
   AND (lc.phone_number, lc.license_number) IS DISTINCT FROM (s.phone_number, s.license_number);
 INSERT INTO legacy_credits (id, old_user_id, phone_number, license_number, name, email, balance)
 SELECT gen_random_uuid(), old_user_id, phone_number, license_number,
-       NULLIF(name, '\N'), NULLIF(email, '\N'), balance
+       NULLIF(name, ''), NULLIF(email, ''), balance
 FROM _staging s
 WHERE NOT EXISTS (
   SELECT 1 FROM legacy_credits lc
@@ -64,11 +85,17 @@ DO UPDATE SET
   name = EXCLUDED.name,
   email = EXCLUDED.email
 WHERE legacy_credits.claimed_at IS NULL;
+-- An account moved from another stack may have restored its credits there.
+UPDATE legacy_credits lc SET balance = 0, claimed_at = now()
+FROM users u
+JOIN credit_transactions t ON t.user_id = u.id AND t.type = 'LEGACY_IMPORT'
+WHERE lc.old_user_id = u.legacy_user_id AND lc.claimed_at IS NULL;
 SELECT count(*) AS total,
        count(*) FILTER (WHERE claimed_at IS NOT NULL) AS claimed,
-       count(*) FILTER (WHERE claimed_at IS NULL AND balance > 0) AS available
+       count(*) FILTER (WHERE claimed_at IS NULL AND balance > 0) AS available,
+       sum(balance) FILTER (WHERE claimed_at IS NULL AND balance > 0) AS available_credits
 FROM legacy_credits;
-"
+SQL
+} | $PSQL_CMD -X -1 -v ON_ERROR_STOP=1
 
-rm -f "$TSV_FILE"
 echo "==> Done"
