@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_CLUSTERING_ENABLED = False
 DEFAULT_CLUSTERING_PENALTY_MINUTES = 60
 DEFAULT_CLUSTERING_THRESHOLD_MILES = 16
+DEFAULT_CLUSTERING_MAX_DIAMETER_MILES = 32
 DEFAULT_CLUSTERING_REBUILD_INTERVAL_MINUTES = 5
 
 # Redis scan patterns for cleanup
@@ -65,12 +66,13 @@ async def get_clustering_config(
     """Load clustering config keys from AppConfig in a single query.
 
     Returns a dict with keys: enabled, penalty_minutes, threshold_miles,
-    rebuild_interval_minutes.
+    max_diameter_miles, rebuild_interval_minutes.
     """
     keys = [
         "clustering_enabled",
         "clustering_penalty_minutes",
         "clustering_threshold_miles",
+        "clustering_max_diameter_miles",
         "clustering_rebuild_interval_minutes",
     ]
     result = await db.execute(
@@ -90,6 +92,10 @@ async def get_clustering_config(
         "threshold_miles": _safe_int(
             rows.get("clustering_threshold_miles", DEFAULT_CLUSTERING_THRESHOLD_MILES),
             DEFAULT_CLUSTERING_THRESHOLD_MILES,
+        ),
+        "max_diameter_miles": _safe_int(
+            rows.get("clustering_max_diameter_miles", DEFAULT_CLUSTERING_MAX_DIAMETER_MILES),
+            DEFAULT_CLUSTERING_MAX_DIAMETER_MILES,
         ),
         "rebuild_interval_minutes": _safe_int(
             rows.get(
@@ -289,6 +295,7 @@ async def run_cluster_manager() -> None:
                     device_dicts,
                     config["threshold_miles"],
                     _redis,
+                    config["max_diameter_miles"],
                 )
 
                 if not clusters:

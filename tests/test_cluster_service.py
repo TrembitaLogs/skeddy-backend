@@ -78,16 +78,16 @@ def _make_cluster_redis():
         return 1 if key in store or key in sets_store else 0
 
     async def mock_eval(script, numkeys, *args):
-        if numkeys == 1:
+        if numkeys == 2:
             # CLUSTER_GATE_LUA emulation
             key = args[0]
-            now = float(args[1])
-            interval = float(args[2])
+            now = float(args[2])
+            interval = float(args[3])
 
             last = store.get(key)
             if last is None or (now - float(last)) >= interval:
                 store[key] = str(now)
-                return 1
+                return 0
             else:
                 return math.ceil(interval - (now - float(last)))
 
@@ -302,7 +302,7 @@ class TestBuildClusters:
         return _make_cluster_redis()
 
     async def test_empty_devices(self, redis):
-        result = await build_clusters([], threshold_miles=16, redis=redis)
+        result = await build_clusters([], threshold_miles=16, redis=redis, max_diameter_miles=32)
         assert result == {}
 
     async def test_solo_device_excluded(self, redis):
@@ -310,7 +310,9 @@ class TestBuildClusters:
         with patch("app.services.cluster_service.h3") as mock_h3:
             mock_h3.latlng_to_cell.return_value = "cell_a"
             mock_h3.grid_ring.return_value = ["cell_x"]  # no occupied neighbor
-            result = await build_clusters(devices, threshold_miles=16, redis=redis)
+            result = await build_clusters(
+                devices, threshold_miles=16, redis=redis, max_diameter_miles=32
+            )
         assert result == {}
 
     async def test_two_device_cluster(self, redis):
@@ -322,7 +324,9 @@ class TestBuildClusters:
             # Both in the same cell
             mock_h3.latlng_to_cell.return_value = "cell_a"
             mock_h3.grid_ring.return_value = []
-            result = await build_clusters(devices, threshold_miles=16, redis=redis)
+            result = await build_clusters(
+                devices, threshold_miles=16, redis=redis, max_diameter_miles=32
+            )
 
         assert len(result) == 1
         cluster_members = next(iter(result.values()))
@@ -340,7 +344,9 @@ class TestBuildClusters:
                 ["cell_b"],  # cell_a neighbors
                 ["cell_a"],  # cell_b neighbors
             ]
-            result = await build_clusters(devices, threshold_miles=16, redis=redis)
+            result = await build_clusters(
+                devices, threshold_miles=16, redis=redis, max_diameter_miles=32
+            )
 
         assert len(result) == 1
         cluster_members = next(iter(result.values()))
@@ -358,7 +364,9 @@ class TestBuildClusters:
                 ["cell_b"],  # cell_a neighbors (artificially adjacent)
                 ["cell_a"],
             ]
-            result = await build_clusters(devices, threshold_miles=16, redis=redis)
+            result = await build_clusters(
+                devices, threshold_miles=16, redis=redis, max_diameter_miles=32
+            )
 
         # Distance exceeds threshold, so no cluster
         assert result == {}
@@ -375,7 +383,9 @@ class TestBuildClusters:
                 ["cell_b"],
                 ["cell_a"],
             ]
-            result = await build_clusters(devices, threshold_miles=16, redis=redis)
+            result = await build_clusters(
+                devices, threshold_miles=16, redis=redis, max_diameter_miles=32
+            )
 
         assert len(result) == 1
         cluster_members = next(iter(result.values()))

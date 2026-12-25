@@ -25,6 +25,7 @@ from app.models.ride import Ride
 from app.models.search_status import SearchStatus
 from app.models.user import User
 from app.tasks.cluster_manager import (
+    DEFAULT_CLUSTERING_MAX_DIAMETER_MILES,
     DEFAULT_CLUSTERING_PENALTY_MINUTES,
     DEFAULT_CLUSTERING_REBUILD_INTERVAL_MINUTES,
     DEFAULT_CLUSTERING_THRESHOLD_MILES,
@@ -127,6 +128,7 @@ async def test_get_clustering_config_defaults(db_session):
     assert config["enabled"] is False
     assert config["penalty_minutes"] == DEFAULT_CLUSTERING_PENALTY_MINUTES
     assert config["threshold_miles"] == DEFAULT_CLUSTERING_THRESHOLD_MILES
+    assert config["max_diameter_miles"] == DEFAULT_CLUSTERING_MAX_DIAMETER_MILES
     assert config["rebuild_interval_minutes"] == DEFAULT_CLUSTERING_REBUILD_INTERVAL_MINUTES
 
 
@@ -138,6 +140,7 @@ async def test_get_clustering_config_from_db(db_session):
             AppConfig(key="clustering_enabled", value="true"),
             AppConfig(key="clustering_penalty_minutes", value="30"),
             AppConfig(key="clustering_threshold_miles", value="10"),
+            AppConfig(key="clustering_max_diameter_miles", value="20"),
             AppConfig(key="clustering_rebuild_interval_minutes", value="3"),
         ]
     )
@@ -147,6 +150,7 @@ async def test_get_clustering_config_from_db(db_session):
     assert config["enabled"] is True
     assert config["penalty_minutes"] == 30
     assert config["threshold_miles"] == 10
+    assert config["max_diameter_miles"] == 20
     assert config["rebuild_interval_minutes"] == 3
 
 
@@ -187,6 +191,7 @@ async def test_get_clustering_config_non_numeric_falls_back(db_session):
     config = await get_clustering_config(db_session)
     assert config["penalty_minutes"] == DEFAULT_CLUSTERING_PENALTY_MINUTES
     assert config["threshold_miles"] == DEFAULT_CLUSTERING_THRESHOLD_MILES
+    assert config["max_diameter_miles"] == DEFAULT_CLUSTERING_MAX_DIAMETER_MILES
     assert config["rebuild_interval_minutes"] == DEFAULT_CLUSTERING_REBUILD_INTERVAL_MINUTES
 
 
@@ -598,6 +603,7 @@ async def test_run_cluster_manager_disabled():
                 "enabled": False,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 5,
             },
         ) as mock_config,
@@ -640,6 +646,7 @@ async def test_run_cluster_manager_no_eligible_devices():
                 "enabled": True,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 5,
             },
         ),
@@ -708,6 +715,7 @@ async def test_run_cluster_manager_full_cycle():
                 "enabled": True,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 5,
             },
         ),
@@ -796,6 +804,7 @@ async def test_run_cluster_manager_no_clusters_formed():
                 "enabled": True,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 5,
             },
         ),
@@ -903,6 +912,7 @@ async def test_run_cluster_manager_redis_error_during_write():
                 "enabled": True,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 5,
             },
         ),
@@ -969,6 +979,7 @@ async def test_run_cluster_manager_sleep_interval():
                 "enabled": False,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 3,
             },
         ),
@@ -1027,6 +1038,7 @@ async def test_run_cluster_manager_sleeps_outside_session():
                 "enabled": False,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 5,
             },
         ),
@@ -1071,6 +1083,7 @@ async def test_run_cluster_manager_interval_fallback():
                 "enabled": True,
                 "penalty_minutes": 60,
                 "threshold_miles": 16,
+                "max_diameter_miles": 32,
                 "rebuild_interval_minutes": 5,
             },
         ),
