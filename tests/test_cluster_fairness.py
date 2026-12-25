@@ -2,19 +2,13 @@
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from redis.asyncio import Redis
 
 from app.config import settings
-from app.models.credit_balance import CreditBalance
-from app.models.paired_device import PairedDevice
-from app.models.search_status import SearchStatus
-from app.models.user import User
 from app.services import cluster_service
 from app.services.cluster_service import cluster_gate, remove_device_from_cluster
-from app.tasks.cluster_manager import get_eligible_devices
 
 
 @pytest.fixture
@@ -80,26 +74,12 @@ async def test_active_device_leaves_the_cluster(cluster):
     assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 1
 
 
-async def test_old_location_is_not_clustered(db_session):
-    for device_id, minutes in (("fresh", 1), ("old", 60)):
-        user = User(email=f"{device_id}@example.com", password_hash="x")
-        db_session.add(user)
-        await db_session.flush()
-        db_session.add_all(
-            [
-                SearchStatus(user_id=user.id, is_active=True),
-                CreditBalance(user_id=user.id, balance=1),
-                PairedDevice(
-                    user_id=user.id,
-                    device_id=device_id,
-                    device_token_hash=device_id,
-                    timezone="UTC",
-                    latitude=1.0,
-                    longitude=1.0,
-                    location_updated_at=datetime.now(UTC) - timedelta(minutes=minutes),
-                ),
-            ]
-        )
-    await db_session.commit()
+async def test_repeated_removal_counts_the_device_once(cluster):
+    redis, cid, a, _ = cluster
+    keys = [f"device_cluster:{a}"] + [
+        f"{k}:{cid}" for k in ("cluster", "cluster_members", "cluster_last_search")
+    ]
+    for _ in range(2):  # two callers that both read the mapping before either removed it
+        await redis.eval(cluster_service.REMOVE_DEVICE_LUA, 4, *keys, a, "60")
 
-    assert [d.device_id for d in await get_eligible_devices(db_session)] == ["fresh"]
+    assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 1

@@ -77,16 +77,18 @@ REMOVE_DEVICE_LUA = """
 -- ARGV[1] = device_id
 -- ARGV[2] = default CLUSTER_TTL
 
-redis.call('SREM', KEYS[3], ARGV[1])
+local was_member = redis.call('SREM', KEYS[3], ARGV[1])
 
 -- A penalized device keeps its status until it expires or the next rebuild, or
 -- stopping and starting the search would end the penalty. It is not among the
 -- active members, so their number stays.
 local dc_raw = redis.call('GET', KEYS[1])
-local was_active = 1
-if dc_raw and cjson.decode(dc_raw)['status'] == 'penalized' then
-    was_active = 0
-else
+if not dc_raw then
+    return 0 -- a concurrent call has removed and counted it
+end
+local was_active = 0
+if cjson.decode(dc_raw)['status'] ~= 'penalized' then
+    was_active = was_member
     redis.call('DEL', KEYS[1])
 end
 

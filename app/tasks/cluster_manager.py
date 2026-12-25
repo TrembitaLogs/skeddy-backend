@@ -18,7 +18,6 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
-from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.app_config import AppConfig
 from app.models.credit_balance import CreditBalance
@@ -109,7 +108,7 @@ async def get_eligible_devices(db: AsyncSession) -> list[PairedDevice]:
     - search_status.is_active = True
     - credit_balance.balance > 0
     - paired_device.offline_notified = False
-    - paired_device.latitude IS NOT NULL and reported recently
+    - paired_device.latitude IS NOT NULL
     """
     stmt = (
         select(PairedDevice)
@@ -120,9 +119,6 @@ async def get_eligible_devices(db: AsyncSession) -> list[PairedDevice]:
             CreditBalance.balance > 0,
             PairedDevice.offline_notified.is_(False),
             PairedDevice.latitude.isnot(None),
-            PairedDevice.location_updated_at
-            > datetime.now(UTC)
-            - timedelta(minutes=settings.OFFLINE_NOTIFICATION_THRESHOLD_MINUTES),
         )
     )
     result = await db.execute(stmt)
