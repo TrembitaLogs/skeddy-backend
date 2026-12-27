@@ -569,6 +569,7 @@ class TestClusterGate:
     async def test_penalized_device(self):
         redis = _make_cluster_redis()
         redis._store["device_cluster:d1"] = json.dumps({"cluster_id": "c1", "status": "penalized"})
+        redis._store["cluster:c1"] = json.dumps({"active_members": 1, "search_interval": 15})
 
         result = await cluster_gate("d1", redis, clustering_enabled=True)
         assert result == {"search": False, "interval_seconds": 60}

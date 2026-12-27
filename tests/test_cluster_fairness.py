@@ -50,8 +50,69 @@ async def test_a_device_cannot_take_two_slots_in_one_round(cluster, monkeypatch)
     assert (await cluster_gate(b, redis, True))["search"] is True
 
     _at(monkeypatch, 20)
-    await redis.pexpire(f"cluster_device_slot:{a}", 900)  # its round is nearly over
     assert (await cluster_gate(a, redis, True))["search"] is True
+
+
+async def test_early_ping_does_not_take_the_slot_of_a_waiting_device(cluster, monkeypatch):
+    redis, _, a, b = cluster
+    _at(monkeypatch, 0)
+    await cluster_gate(a, redis, True)
+    _at(monkeypatch, 19.1)
+    assert await cluster_gate(a, redis, True) == {"search": False, "interval_seconds": 1}
+    _at(monkeypatch, 19.5)
+    assert (await cluster_gate(b, redis, True))["search"] is True
+
+
+async def test_wait_shortens_when_the_others_leave(cluster, monkeypatch):
+    redis, cid, a, b = cluster
+    await redis.setex(
+        f"cluster:{cid}", 60, json.dumps({"active_members": 2, "search_interval": 60})
+    )
+    _at(monkeypatch, 0)
+    assert await cluster_gate(a, redis, True) == {"search": True, "interval_seconds": 120}
+    await remove_device_from_cluster(b, redis)
+
+    _at(monkeypatch, 59)
+    assert await cluster_gate(a, redis, True) == {"search": False, "interval_seconds": 1}
+    _at(monkeypatch, 60)
+    assert await cluster_gate(a, redis, True) == {"search": True, "interval_seconds": 60}
+
+
+async def test_stop_and_start_does_not_skip_the_queue(cluster, monkeypatch):
+    redis, cid, a, b = cluster
+    _at(monkeypatch, 0)
+    await cluster_gate(a, redis, True)
+    for device in (a, b):  # with and without a slot taken before
+        await remove_device_from_cluster(device, redis)
+        assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 1
+
+        assert (await cluster_gate(device, redis, True))["search"] is False
+        assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 2
+        assert await redis.sismember(f"cluster_members:{cid}", device)
+        assert 0 < await redis.ttl(f"device_cluster:{device}") <= 60
+
+    _at(monkeypatch, 10)
+    assert (await cluster_gate(a, redis, True))["search"] is False
+    assert (await cluster_gate(b, redis, True))["search"] is True
+
+
+async def test_device_is_solo_when_its_cluster_is_gone(cluster):
+    redis, _, a, b = cluster
+    await cluster_service.penalize_device_in_cluster(b, redis)
+    for device in (b, a):  # the last active member ends the cluster
+        await remove_device_from_cluster(device, redis)
+
+    assert await cluster_gate(a, redis, True) is None
+    assert await cluster_gate(b, redis, True) is None
+
+
+async def test_ride_of_a_device_that_left_is_not_counted_twice(cluster):
+    redis, cid, a, _ = cluster
+    await remove_device_from_cluster(a, redis)
+    await cluster_service.penalize_device_in_cluster(a, redis)
+
+    assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 1
+    assert (await cluster_gate(a, redis, True))["search"] is False
 
 
 async def test_last_second_of_the_wait_is_not_a_slot(cluster, monkeypatch):
@@ -76,7 +137,7 @@ async def test_active_device_leaves_the_cluster(cluster):
     redis, cid, a, _ = cluster
     await remove_device_from_cluster(a, redis)
 
-    assert await cluster_gate(a, redis, True) is None
+    assert not await redis.sismember(f"cluster_members:{cid}", a)
     assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 1
 
 
@@ -85,7 +146,7 @@ async def test_repeated_removal_counts_the_device_once(cluster):
     keys = [f"device_cluster:{a}"] + [
         f"{k}:{cid}" for k in ("cluster", "cluster_members", "cluster_last_search")
     ]
-    for _ in range(2):  # two callers that both read the mapping before either removed it
+    for _ in range(2):
         await redis.eval(cluster_service.REMOVE_DEVICE_LUA, 4, *keys, a, "60")
 
     assert json.loads(await redis.get(f"cluster:{cid}"))["active_members"] == 1
