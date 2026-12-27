@@ -12,6 +12,7 @@
 # Moves the account with its password hash, balance, credit history, purchases,
 # search settings and the claim of the registration bonus. Does not move sessions,
 # the push token or paired devices (they belong to the source stack), nor rides.
+# The search is exported as stopped: it cannot run without a paired device.
 #
 # accounts.sql holds personal data and password hashes: delete it after the import.
 set -euo pipefail
@@ -23,7 +24,8 @@ EMAILS=""
 MAILBOXES=""  # as mailbox_address in email_service: the key of the bonus claim
 EXPECTED=0
 while IFS= read -r email || [ -n "$email" ]; do
-  email="$(printf '%s' "$email" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  email="$(printf '%s' "$email" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' |
+    tr '[:upper:]' '[:lower:]')"
   [ -z "$email" ] && continue
   # Also keeps quotes out of the SQL below
   if ! [[ "$email" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]]; then
@@ -44,22 +46,27 @@ done < "$EMAILS_FILE"
 
 query() { $PSQL_CMD -X -q -At -v ON_ERROR_STOP=1; }
 
-FOUND=$(query <<< "SELECT count(*) FROM users WHERE email IN ($EMAILS);")
-if [ "$FOUND" != "$EXPECTED" ]; then
-  echo "ERROR: $EXPECTED addresses listed, $FOUND accounts found" >&2
-  exit 1
-fi
-
 IDS="SELECT id FROM users WHERE email IN ($EMAILS)"
-SQL="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;"
+# The count is checked in the same snapshot that is exported.
+SQL="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+DO \$\$
+DECLARE found integer := (SELECT count(*) FROM users WHERE email IN ($EMAILS));
+BEGIN
+  IF found <> $EXPECTED THEN
+    RAISE EXCEPTION '$EXPECTED addresses listed, % accounts found', found;
+  END IF;
+END
+\$\$;"
 add_table() {
-  local table=$1 where=$2 cols
+  local table=$1 where=$2 cols values
   cols=$(query <<< "SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
     FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = '$table' AND column_name <> 'fcm_token';")
+  values=$cols
+  [ "$table" = search_status ] && values="${cols/is_active/false}"
   SQL+="
 SELECT 'COPY $table ($cols) FROM stdin;';
-COPY (SELECT $cols FROM $table WHERE $where) TO STDOUT;
+COPY (SELECT $values FROM $table WHERE $where) TO STDOUT;
 SELECT '\\.';"
 }
 add_table users "id IN ($IDS)"
@@ -73,4 +80,4 @@ SQL+="
 COMMIT;"
 
 query <<< "$SQL"
-echo "==> Exported $FOUND accounts" >&2
+echo "==> Exported $EXPECTED accounts" >&2
