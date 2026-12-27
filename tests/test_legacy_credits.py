@@ -1,13 +1,22 @@
 """Tests for legacy credit restore flow via POST /credits/restore."""
 
+import asyncio
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import delete, select, text
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.legacy_credit import LegacyCredit
 from app.models.legacy_restore_attempt import LegacyRestoreAttempt
 from app.models.user import User
+from app.services import legacy_credit_service
+from app.services.legacy_credit_service import RestoreStatus, try_restore_legacy_credits
 
 RESTORE_URL = "/api/v1/credits/restore"
 REGISTER_URL = "/api/v1/auth/register"
@@ -211,10 +220,6 @@ async def test_restore_without_a_miss_records_no_attempt(app_client, db_session)
 
 async def test_failed_recording_keeps_the_no_match_response(app_client, db_session, caplog):
     """A storage error is logged without the entered values; the client still gets 404."""
-    from unittest.mock import patch
-
-    from sqlalchemy.exc import OperationalError
-
     reg = await _register(app_client, "attempt5@example.com")
     error = OperationalError("INSERT", {"phone": "+12025550105"}, Exception("+12025550105"))
     with patch("app.services.legacy_credit_service.insert", side_effect=error):
@@ -227,6 +232,117 @@ async def test_failed_recording_keeps_the_no_match_response(app_client, db_sessi
     assert resp.status_code == 404
     assert "Could not record legacy restore miss" in caplog.text
     assert "+12025550105" not in caplog.text
+
+
+async def test_failed_rollback_keeps_the_no_match_response(app_client, db_session):
+    reg = await _register(app_client, "attempt6@example.com")
+    lost = InterfaceError("ROLLBACK", None, Exception("connection is closed"))
+    with (
+        patch("app.services.legacy_credit_service.insert", side_effect=lost),
+        patch.object(db_session, "rollback", AsyncMock(side_effect=lost)),
+    ):
+        resp = await app_client.post(
+            RESTORE_URL, json=_restore_body(), headers=_auth(reg["access_token"])
+        )
+
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "NO_MATCH"
+
+
+@asynccontextmanager
+async def _committed_user():
+    """A session maker and a user with a legacy record, visible to other connections."""
+    from tests.conftest import _test_engine
+
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as db:
+        user = User(email="restore-race@example.com", password_hash="x")
+        db.add(user)
+        await db.flush()
+        db.add(CreditBalance(user_id=user.id, balance=0))
+        await _seed_legacy(db)
+        await db.commit()
+    try:
+        yield maker, user.id
+    finally:
+        async with maker() as db:
+            await db.execute(delete(CreditTransaction).where(CreditTransaction.user_id == user.id))
+            await db.execute(delete(User).where(User.id == user.id))
+            await db.execute(delete(LegacyCredit))
+            await db.commit()
+
+
+async def _restore(maker, user_id, redis, license_num):
+    async with maker() as db:
+        result = await try_restore_legacy_credits(user_id, LEGACY_PHONE, license_num, db, redis)
+        await db.commit()
+        return result.status
+
+
+async def _open_attempts(maker, user_id):
+    async with maker() as db:
+        rows = await db.scalars(
+            select(LegacyRestoreAttempt).where(
+                LegacyRestoreAttempt.user_id == user_id,
+                LegacyRestoreAttempt.resolved_at.is_(None),
+            )
+        )
+        return len(rows.all())
+
+
+async def test_miss_recorded_after_a_restore_leaves_no_open_attempt(fake_redis, monkeypatch):
+    """The restore commits after the miss found no record and before it is stored."""
+    record = legacy_credit_service._record_no_match
+    reached, released = asyncio.Event(), asyncio.Event()
+
+    async def paused(*args):
+        reached.set()
+        await released.wait()
+        return await record(*args)
+
+    monkeypatch.setattr(legacy_credit_service, "_record_no_match", paused)
+    async with _committed_user() as (maker, user_id):
+        miss = asyncio.create_task(_restore(maker, user_id, fake_redis, "FAKE-TYPO"))
+        await asyncio.wait_for(reached.wait(), 5)
+        restored = await _restore(maker, user_id, fake_redis, LEGACY_LICENSE)
+        released.set()
+
+        assert (restored, await miss) == (RestoreStatus.SUCCESS, RestoreStatus.ALREADY_RESTORED)
+        assert await _open_attempts(maker, user_id) == 0
+
+
+async def test_miss_waits_for_a_restore_that_is_not_committed(fake_redis):
+    async with _committed_user() as (maker, user_id):
+        async with maker() as db:
+            restored = await try_restore_legacy_credits(
+                user_id, LEGACY_PHONE, LEGACY_LICENSE, db, fake_redis
+            )
+            miss = asyncio.create_task(_restore(maker, user_id, fake_redis, "FAKE-TYPO"))
+            done, _ = await asyncio.wait([miss], timeout=0.3)
+            await db.commit()
+
+        assert not done
+        assert restored.status == RestoreStatus.SUCCESS
+        assert await miss == RestoreStatus.ALREADY_RESTORED
+        assert await _open_attempts(maker, user_id) == 0
+
+
+async def test_lost_connection_while_recording_is_still_no_match(fake_redis, monkeypatch):
+    async with _committed_user() as (maker, user_id), maker() as db, maker() as admin:
+        pid = await db.scalar(text("SELECT pg_backend_pid()"))
+        execute = db.execute
+
+        async def cut_before_insert(statement, *args, **kwargs):
+            if getattr(statement, "is_insert", False):
+                await admin.execute(text(f"SELECT pg_terminate_backend({pid})"))
+            return await execute(statement, *args, **kwargs)
+
+        monkeypatch.setattr(db, "execute", cut_before_insert)
+        result = await try_restore_legacy_credits(
+            user_id, LEGACY_PHONE, "FAKE-TYPO", db, fake_redis
+        )
+
+        assert result.status == RestoreStatus.NO_MATCH
 
 
 # --- 4. Zero balance → 200 with restored_credits=0, legacy_user_id linked ---
@@ -492,7 +608,6 @@ async def test_restore_other_integrity_error_is_raised(app_client, db_session, f
     """Only the one-restore-per-account index means ALREADY_RESTORED."""
     from unittest.mock import AsyncMock, patch
 
-    import pytest
     from sqlalchemy.exc import IntegrityError
 
     from app.services.legacy_credit_service import try_restore_legacy_credits

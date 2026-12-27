@@ -1,3 +1,4 @@
+import contextlib
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -90,10 +91,11 @@ async def _already_restored(user_id: UUID, db: AsyncSession) -> bool:
 
 async def _record_no_match(
     user_id: UUID, phone_number: str, license_number: str, db: AsyncSession
-) -> None:
+) -> RestoreStatus:
     """Store what the user entered, one row per user, and commit.
 
     Best effort: a failure is logged and must not change the NO_MATCH response.
+    Returns ALREADY_RESTORED when a concurrent request has restored the credits.
     """
     entered = {
         "phone_number": phone_number,
@@ -101,6 +103,11 @@ async def _record_no_match(
         "license_number": license_number[:50],
     }
     try:
+        # A restore writes to this user row before it closes the attempt. So it either
+        # has committed, and is seen below, or will find the row stored here.
+        await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+        if await _already_restored(user_id, db):
+            return RestoreStatus.ALREADY_RESTORED
         await db.execute(
             insert(LegacyRestoreAttempt)
             .values(user_id=user_id, **entered)
@@ -111,12 +118,14 @@ async def _record_no_match(
             )
         )
         await db.commit()
-    except SQLAlchemyError as e:
-        await db.rollback()
+    except (SQLAlchemyError, OSError) as e:
+        with contextlib.suppress(SQLAlchemyError, OSError):  # the connection may be lost
+            await db.rollback()
         # Type only: the exception text holds the phone and license
         logger.error(
             "Could not record legacy restore miss for user %s: %s", user_id, type(e).__name__
         )
+    return RestoreStatus.NO_MATCH
 
 
 async def try_restore_legacy_credits(
@@ -175,10 +184,8 @@ async def try_restore_legacy_credits(
     legacy = result.scalar_one_or_none()
 
     if legacy is None:
-        if await _already_restored(user_id, db):
-            return RestoreResult(status=RestoreStatus.ALREADY_RESTORED)
-        await _record_no_match(user_id, phone_number, license_number, db)
-        return RestoreResult(status=RestoreStatus.NO_MATCH)
+        status = await _record_no_match(user_id, phone_number, license_number, db)
+        return RestoreResult(status=status)
 
     # 4. Link legacy user ID to current user
     user_result = await db.execute(select(User).where(User.id == user_id))
