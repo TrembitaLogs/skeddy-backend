@@ -59,11 +59,14 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
     # message always matches the canonical source. Dict-detail handlers
     # (e.g. /rides/events) and legacy third-party strings bypass the lookup.
     if isinstance(exc.detail, str) and code in ERROR_MESSAGES:
-        return api_error_response(exc.status_code, code)
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": {"code": code, "message": message}},
-    )
+        response = api_error_response(exc.status_code, code)
+    else:
+        response = JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": code, "message": message}},
+        )
+    response.headers.update(exc.headers or {})
+    return response
 
 
 async def validation_exception_handler(request: Request, exc: Exception) -> JSONResponse:

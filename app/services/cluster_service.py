@@ -25,6 +25,9 @@ DEVICE_CLUSTER_KEY = "device_cluster:{device_id}"
 CLUSTER_KEY = "cluster:{cluster_id}"
 CLUSTER_MEMBERS_KEY = "cluster_members:{cluster_id}"
 CLUSTER_LAST_SEARCH_KEY = "cluster_last_search:{cluster_id}"
+# Time when the device last took a search slot. Not in _CLUSTER_KEY_PATTERNS: it
+# expires by itself and must survive a cluster rebuild.
+DEVICE_SLOT_KEY = "cluster_device_slot:{device_id}"
 CLUSTER_TTL = 420  # 7 minutes
 
 # ---------------------------------------------------------------------------
@@ -32,18 +35,34 @@ CLUSTER_TTL = 420  # 7 minutes
 # ---------------------------------------------------------------------------
 
 CLUSTER_GATE_LUA = """
+-- KEYS[1] = cluster_last_search:{cluster_id}
+-- KEYS[2] = cluster_device_slot:{device_id}
+-- ARGV = now, search interval, key TTL, seconds of one round of the cluster
+-- Returns 0 when the device takes the slot, else the seconds to wait.
 local key = KEYS[1]
 local now = tonumber(ARGV[1])
 local interval = tonumber(ARGV[2])
 local ttl = tonumber(ARGV[3])
+local round = tonumber(ARGV[4])
+
+-- One turn per round, or a device that pings when each slot opens takes them all.
+-- The round is that of the cluster as it is now: it shortens when members leave.
+local own = redis.call('GET', KEYS[2])
+if own then
+    local wait = tonumber(own) + round - now
+    if wait > 0 then
+        return math.ceil(wait)
+    end
+end
 
 local last = redis.call('GET', key)
 if last == false or (now - tonumber(last)) >= interval then
-    redis.call('SET', key, tostring(now))
+    redis.call('SET', key, ARGV[1])
     redis.call('EXPIRE', key, ttl)
-    return 1
+    redis.call('SET', KEYS[2], ARGV[1], 'EX', math.max(ttl, math.ceil(round)))
+    return 0
 else
-    return math.ceil(interval - (now - tonumber(last)))
+    return math.max(1, math.ceil(interval - (now - tonumber(last))))
 end
 """
 
@@ -59,8 +78,22 @@ REMOVE_DEVICE_LUA = """
 -- ARGV[1] = device_id
 -- ARGV[2] = default CLUSTER_TTL
 
-redis.call('DEL', KEYS[1])
-redis.call('SREM', KEYS[3], ARGV[1])
+local was_member = redis.call('SREM', KEYS[3], ARGV[1])
+
+-- The mapping stays until it expires, or stopping and starting the search would
+-- end a penalty or skip the queue. A device that starts again rejoins the cluster.
+-- A penalized device is not among the active members, so their number stays.
+local dc_raw = redis.call('GET', KEYS[1])
+if not dc_raw then
+    return 0
+end
+local was_active = 0
+local dc_data = cjson.decode(dc_raw)
+if dc_data['status'] ~= 'penalized' then
+    was_active = was_member
+    dc_data['status'] = 'left'
+    redis.call('SET', KEYS[1], cjson.encode(dc_data), 'KEEPTTL')
+end
 
 local cluster_raw = redis.call('GET', KEYS[2])
 if not cluster_raw then
@@ -68,7 +101,7 @@ if not cluster_raw then
 end
 
 local cluster = cjson.decode(cluster_raw)
-local active = (cluster['active_members'] or 1) - 1
+local active = (cluster['active_members'] or 1) - was_active
 if active < 0 then active = 0 end
 
 if active <= 0 then
@@ -84,6 +117,35 @@ else
     end
     return 1
 end
+"""
+
+# ---------------------------------------------------------------------------
+# Lua script for a removed device that searches again
+# ---------------------------------------------------------------------------
+
+REJOIN_DEVICE_LUA = """
+-- KEYS[1] = device_cluster:{device_id}
+-- KEYS[2] = cluster:{cluster_id}
+-- KEYS[3] = cluster_members:{cluster_id}
+-- ARGV[1] = device_id
+
+local dc_raw = redis.call('GET', KEYS[1])
+local cluster_raw = redis.call('GET', KEYS[2])
+if not dc_raw or not cluster_raw then
+    return 0
+end
+local dc_data = cjson.decode(dc_raw)
+if dc_data['status'] ~= 'left' then
+    return 0 -- a concurrent ping has rejoined and counted it
+end
+
+dc_data['status'] = 'active'
+redis.call('SET', KEYS[1], cjson.encode(dc_data), 'KEEPTTL')
+redis.call('SADD', KEYS[3], ARGV[1])
+local cluster = cjson.decode(cluster_raw)
+cluster['active_members'] = (cluster['active_members'] or 0) + 1
+redis.call('SET', KEYS[2], cjson.encode(cluster), 'KEEPTTL')
+return 1
 """
 
 # ---------------------------------------------------------------------------
@@ -104,6 +166,7 @@ if not dc_raw then
 end
 
 local dc_data = cjson.decode(dc_raw)
+local was_active = (dc_data['status'] or 'active') == 'active'
 dc_data['status'] = 'penalized'
 
 local dc_ttl = redis.call('TTL', KEYS[1])
@@ -114,7 +177,7 @@ else
 end
 
 local cluster_raw = redis.call('GET', KEYS[2])
-if not cluster_raw then
+if not cluster_raw or not was_active then
     return 1
 end
 
@@ -186,6 +249,17 @@ def _min_distance_between(
     return min_dist
 
 
+def _within_diameter(
+    devices_a: list[dict[str, Any]], devices_b: list[dict[str, Any]], diameter: int
+) -> bool:
+    """Whether every device of one group is within *diameter* miles of every one of the other."""
+    return all(
+        haversine_miles(da["lat"], da["lon"], db["lat"], db["lon"]) <= diameter
+        for da in devices_a
+        for db in devices_b
+    )
+
+
 # ---------------------------------------------------------------------------
 # Union-Find
 # ---------------------------------------------------------------------------
@@ -224,10 +298,15 @@ async def build_clusters(
     devices: list[dict[str, Any]],
     threshold_miles: int,
     redis: Redis,
+    max_diameter_miles: int,
 ) -> dict[str, list[dict[str, Any]]]:
     """Build clusters from eligible devices using H3 cells and Union-Find.
 
     Each device dict must have keys: ``device_id``, ``lat``, ``lon``.
+    Two groups join only while all their devices stay within ``max_diameter_miles``
+    of each other. Without that limit a chain of cells, or one device with a false
+    location between two areas, merges distant drivers into one cluster. Devices of
+    one H3 cell (up to about 13 miles across) always stay together.
     Solo devices (cluster size 1) are excluded from the result and not written
     to Redis.
 
@@ -244,20 +323,24 @@ async def build_clusters(
 
     # Step 3b: Union-Find for neighbouring occupied cells within threshold
     uf = UnionFind(cells.keys())
-    cell_list = list(cells.keys())
-    for cell in cell_list:
-        for neighbor in h3.grid_ring(cell, 1):
-            if (
-                neighbor in cells
-                and _min_distance_between(cells[cell], cells[neighbor]) <= threshold_miles
-            ):
-                uf.union(cell, neighbor)
-
-    # Group devices by root cell
-    clusters: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for cell, devs in cells.items():
-        root = uf.find(cell)
-        clusters[root].extend(devs)
+    pairs = sorted(  # closest first, and the same result for any order of devices
+        (_min_distance_between(cells[cell], cells[neighbor]), cell, neighbor)
+        for cell in cells
+        for neighbor in h3.grid_ring(cell, 1)
+        if cell < neighbor and neighbor in cells
+    )
+    clusters = dict(cells)
+    for distance, cell, neighbor in pairs:
+        if distance > threshold_miles:
+            break
+        root_a, root_b = uf.find(cell), uf.find(neighbor)
+        if root_a == root_b or not _within_diameter(
+            clusters[root_a], clusters[root_b], max_diameter_miles
+        ):
+            continue
+        uf.union(root_a, root_b)
+        merged = clusters.pop(root_a) + clusters.pop(root_b)
+        clusters[uf.find(root_a)] = merged
 
     # Filter out solo devices
     return {cid: members for cid, members in clusters.items() if len(members) >= 2}
@@ -438,19 +521,29 @@ async def cluster_gate(
         logger.warning("Invalid device_cluster data in cluster_gate for %s", device_id)
         return None
 
-    # Penalized device — no search, short retry interval
-    if status == "penalized":
-        return {"search": False, "interval_seconds": 60}
-
-    # Active device — use Lua script for atomic coordination
     cluster_key = CLUSTER_KEY.format(cluster_id=cluster_id)
     last_search_key = CLUSTER_LAST_SEARCH_KEY.format(cluster_id=cluster_id)
 
     try:
+        if status == "left":
+            await redis.eval(  # type: ignore[misc]
+                REJOIN_DEVICE_LUA,
+                3,
+                dc_key,
+                cluster_key,
+                CLUSTER_MEMBERS_KEY.format(cluster_id=cluster_id),
+                device_id,
+            )
+
         cluster_raw = await redis.get(cluster_key)
         if cluster_raw is None:
             return None  # cluster expired
 
+        # Penalized device — no search, short retry interval
+        if status == "penalized":
+            return {"search": False, "interval_seconds": 60}
+
+        # Active device — use Lua script for atomic coordination
         cluster_data = json.loads(cluster_raw)
         active_members = cluster_data.get("active_members", 1)
         search_interval = cluster_data.get("search_interval", 15)
@@ -458,14 +551,16 @@ async def cluster_gate(
         now = time.time()
         result = await redis.eval(  # type: ignore[misc]
             CLUSTER_GATE_LUA,
-            1,
+            2,
             last_search_key,
+            DEVICE_SLOT_KEY.format(device_id=device_id),
             str(now),
             str(search_interval),
             str(CLUSTER_TTL),
+            str(search_interval * active_members),
         )
 
-        if result == 1:
+        if result == 0:
             # This device wins the search slot
             return {
                 "search": True,

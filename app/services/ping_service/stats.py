@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 BATCH_DEDUP_TTL = settings.BATCH_DEDUP_TTL
 BATCH_KEY_PREFIX = "stats_batch:"
+# Rows kept for one user within the retention window; far above honest use.
+MAX_ACCEPT_FAILURES_PER_USER = 50_000
 
 
 async def is_batch_already_processed(redis: Redis, batch_id: str) -> bool:
@@ -95,9 +98,22 @@ async def save_accept_failures(
         failures: List of AcceptFailureItem from PingStats.
 
     Returns:
-        Number of failures saved (0 on error or empty list).
+        Number of failures saved (0 on error, empty list, or a user at the row limit).
     """
     if not failures:
+        return 0
+
+    stored = await db.scalar(
+        select(func.count()).select_from(
+            select(AcceptFailureModel.id)
+            .where(AcceptFailureModel.user_id == user_id)
+            .limit(MAX_ACCEPT_FAILURES_PER_USER)
+            .subquery()
+        )
+    )
+    failures = failures[: MAX_ACCEPT_FAILURES_PER_USER - (stored or 0)]
+    if not failures:
+        logger.warning("Accept failures of user %s dropped: row limit reached", user_id)
         return 0
 
     # Clamp client timestamps into the retention window, so a far-future value

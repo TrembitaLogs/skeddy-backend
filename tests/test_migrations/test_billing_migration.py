@@ -191,8 +191,8 @@ def test_all_indexes_exist():
 # ---- Test 5: verify CHECK constraints at DB level ----
 
 
-def test_check_constraint_negative_balance():
-    """CHECK constraint rejects negative credit balance at DB level."""
+def test_negative_balance_is_allowed():
+    """A refunded purchase can leave a debt (constraint dropped in 7a3c9d4e1f85)."""
     user_id = str(uuid.uuid4())
     _ddl(
         "INSERT INTO users (id, email, password_hash, email_verified) "
@@ -200,11 +200,9 @@ def test_check_constraint_negative_balance():
         {"id": user_id, "email": "ck_bal@test.com", "hash": "hashed"},
     )
     try:
-        asyncio.run(
-            _exec_sql_expect_error(
-                "INSERT INTO credit_balances (id, user_id, balance) VALUES (:id, :uid, -1)",
-                {"id": str(uuid.uuid4()), "uid": user_id},
-            )
+        _ddl(
+            "INSERT INTO credit_balances (id, user_id, balance) VALUES (:id, :uid, -1)",
+            {"id": str(uuid.uuid4()), "uid": user_id},
         )
     finally:
         _ddl("DELETE FROM users WHERE id = :id", {"id": user_id})

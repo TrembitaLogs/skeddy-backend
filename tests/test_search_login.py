@@ -271,7 +271,7 @@ async def test_search_login_locked_account_returns_429_even_with_correct_passwor
     """A locked account cannot be unlocked by guessing through search-login."""
     email = "search-locked@example.com"
     await _register(app_client, email)
-    fake_redis._store[f"login_attempts:{email}"] = "5"
+    fake_redis._store[f"login_attempts:{email}:127.0.0.1"] = "5"
 
     resp = await app_client.post(SEARCH_LOGIN_URL, json=_login_body(email=email))
 
@@ -289,7 +289,7 @@ async def test_search_login_wrong_password_records_failed_attempt(app_client, fa
     )
 
     assert resp.status_code == 401
-    assert fake_redis._store.get(f"login_attempts:{email}") == "1"
+    assert fake_redis._store.get(f"login_attempts:{email}:127.0.0.1") == "1"
 
 
 async def test_search_login_invalid_timezone_does_not_record_failed_attempt(
@@ -304,19 +304,19 @@ async def test_search_login_invalid_timezone_does_not_record_failed_attempt(
     )
 
     assert resp.status_code == 422
-    assert f"login_attempts:{email}" not in fake_redis._store
+    assert f"login_attempts:{email}:127.0.0.1" not in fake_redis._store
 
 
 async def test_search_login_success_clears_failed_attempts(app_client, fake_redis):
     """A successful search-login resets the failed-attempt counter."""
     email = "search-clear@example.com"
     await _register(app_client, email)
-    fake_redis._store[f"login_attempts:{email}"] = "3"
+    fake_redis._store[f"login_attempts:{email}:127.0.0.1"] = "3"
 
     resp = await app_client.post(SEARCH_LOGIN_URL, json=_login_body(email=email))
 
     assert resp.status_code == 200
-    assert f"login_attempts:{email}" not in fake_redis._store
+    assert f"login_attempts:{email}:127.0.0.1" not in fake_redis._store
 
 
 async def test_search_login_failures_lock_main_app_login(app_client):

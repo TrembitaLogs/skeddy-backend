@@ -22,6 +22,7 @@ Test strategy (4.7 — race conditions & IntegrityError handling):
 """
 
 import json
+import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,6 +33,7 @@ from app.models.app_config import AppConfig
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
+from app.services.credit_service import get_balance
 from app.services.google_play_service import (
     GooglePlayVerificationError,
     GooglePurchaseResult,
@@ -419,8 +421,7 @@ async def test_purchase_updates_redis_balance_cache(authenticated_client, db_ses
     assert resp.status_code == 201
     assert resp.json()["new_balance"] == 110  # 10 bonus + 100 purchase
 
-    balance_key = f"user_balance:{auth.user_id}"
-    assert fake_redis._store.get(balance_key) == "110"
+    assert await get_balance(uuid.UUID(auth.user_id), db_session, fake_redis) == 110
 
 
 # ---------------------------------------------------------------------------

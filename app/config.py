@@ -109,6 +109,10 @@ class Settings(BaseSettings):
     RESET_CODE_MAX_ATTEMPTS: int = 5
     VERIFY_CODE_TTL: int = 1800  # 30 minutes
     VERIFY_CODE_MAX_ATTEMPTS: int = 5
+    # Wrong reset or verification codes in 24 h, across all codes: per address and
+    # client network, and per address in total. One stranger must not reach the total.
+    CODE_MAX_FAILURES_PER_DAY: int = 30
+    CODE_MAX_FAILURES_PER_DAY_TOTAL: int = 300
 
     # Device token expiry (days)
     DEVICE_TOKEN_EXPIRE_DAYS: int = 90
@@ -134,6 +138,11 @@ class Settings(BaseSettings):
     ADMIN_ALLOWED_IPS: str = (
         ""  # comma-separated IPs, e.g. "10.0.0.1,192.168.1.0/24"; empty = no restriction
     )
+
+    # Client documentation on /docs: own login, separate from the admin panel
+    DOCS_USERNAME: str = "docs"
+    DOCS_PASSWORD: str = ""  # bcrypt hash; empty = /docs returns 404
+    DOCS_DIR: str = "/app/secrets/api-docs"  # private HTML files, not in this repository
 
     # Backup
     BACKUP_DIR: str = "/backups"

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from email.message import EmailMessage
 
@@ -146,6 +147,9 @@ async def _recipient_over_budget(redis: Redis, to_email: str, kind: str) -> bool
     return False
 
 
+_SMTP_TOTAL_TIMEOUT = 20
+
+
 async def _send_email(
     to_email: str,
     subject: str,
@@ -171,15 +175,18 @@ async def _send_email(
     message.set_content(body)
 
     try:
-        await aiosmtplib.send(
-            message,
-            hostname=settings.EMAIL_HOST,
-            port=settings.EMAIL_PORT,
-            username=settings.EMAIL_USER,
-            password=settings.EMAIL_PASSWORD,
-            start_tls=True,
-            timeout=10,
-        )
+        # timeout=10 limits each SMTP step; this limits the whole exchange. The
+        # TimeoutError is an OSError, which every caller already handles.
+        async with asyncio.timeout(_SMTP_TOTAL_TIMEOUT):
+            await aiosmtplib.send(
+                message,
+                hostname=settings.EMAIL_HOST,
+                port=settings.EMAIL_PORT,
+                username=settings.EMAIL_USER,
+                password=settings.EMAIL_PASSWORD,
+                start_tls=True,
+                timeout=10,
+            )
         logger.info("%s sent to %s", log_label, to_email)
     except aiosmtplib.SMTPException:
         logger.error("Failed to send %s to %s", log_label, to_email, exc_info=True)
@@ -192,7 +199,10 @@ async def _get_templates(db: AsyncSession | None, redis: Redis | None) -> dict:
         try:
             from app.services.config_service import get_email_templates
 
-            return await get_email_templates(db, redis)
+            templates = await get_email_templates(db, redis)
+            # The mail goes out next: do not hold a pooled connection meanwhile.
+            await db.commit()
+            return templates
         except (OSError, RedisError) as exc:
             logger.warning("Failed to load email templates from DB, using fallbacks: %s", exc)
     return _FALLBACK_TEMPLATES

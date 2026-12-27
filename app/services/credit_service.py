@@ -2,7 +2,7 @@ import contextlib
 import hashlib
 import logging
 from typing import cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -27,13 +27,28 @@ from app.services.email_service import mailbox_address
 logger = logging.getLogger(__name__)
 
 BALANCE_CACHE_KEY = "user_balance:{user_id}"
+BALANCE_VERSION_KEY = "user_balance_version:{user_id}"  # changes with every balance change
 BALANCE_CACHE_TTL = 300  # 5 minutes
+
+# Cache a balance read from the database, unless the balance has changed since the
+# version was read: a slow reader must not bring an old balance back.
+_CACHE_IF_SAME_VERSION_LUA = """
+if (redis.call('GET', KEYS[2]) or '') ~= ARGV[1] then
+    return 0
+end
+redis.call('SETEX', KEYS[1], ARGV[2], ARGV[3])
+return 1
+"""
 
 LOW_BALANCE_NOTIFIED_KEY = "low_balance_notified:{user_id}"
 
 
 def _balance_key(user_id: UUID) -> str:
     return BALANCE_CACHE_KEY.format(user_id=user_id)
+
+
+def _version_key(user_id: UUID) -> str:
+    return BALANCE_VERSION_KEY.format(user_id=user_id)
 
 
 def low_balance_notified_key(user_id: UUID) -> str:
@@ -47,12 +62,15 @@ async def get_balance(user_id: UUID, db: AsyncSession, redis: Redis) -> int:
     Redis failures are handled gracefully (falls back to DB).
     """
     cache_key = _balance_key(user_id)
+    version_key = _version_key(user_id)
+    version: str | None = None
 
     # 1. Try Redis cache
     try:
         cached = await redis.get(cache_key)
         if cached is not None:
             return int(cached)
+        version = await redis.get(version_key) or ""  # before the DB read
     except RedisError:
         logger.warning("Redis unavailable when reading %s, falling back to DB", cache_key)
 
@@ -64,10 +82,19 @@ async def get_balance(user_id: UUID, db: AsyncSession, redis: Redis) -> int:
 
     if balance is not None:
         # Cache the value for next time
-        try:
-            await redis.setex(cache_key, BALANCE_CACHE_TTL, str(balance))
-        except RedisError:
-            logger.warning("Redis unavailable when caching %s", cache_key)
+        if version is not None:
+            try:
+                await redis.eval(  # type: ignore[misc]
+                    _CACHE_IF_SAME_VERSION_LUA,
+                    2,
+                    cache_key,
+                    version_key,
+                    version,
+                    str(BALANCE_CACHE_TTL),
+                    str(balance),
+                )
+            except RedisError:
+                logger.warning("Redis unavailable when caching %s", cache_key)
         return balance
 
     # 3. No balance row found — return 0 without creating a record
@@ -81,7 +108,7 @@ async def create_balance_with_bonus(
 
     Reads bonus from AppConfig 'registration_bonus_credits' (fallback: 10).
     Uses flush() only — caller must commit the outer transaction and
-    call cache_balance() after successful commit for Redis write-through.
+    call drop_cached_balance() after successful commit.
     """
     bonus_amount = await get_registration_bonus_credits(db, redis)
 
@@ -112,17 +139,20 @@ async def charge_credits(
 
     Uses SELECT FOR UPDATE NOWAIT for minimal latency.
     Supports partial charging: charges min(amount, current_balance).
-    If balance is 0, returns (0, 0) without creating a transaction.
+    If balance is 0 or below, returns (0, balance) without creating a transaction.
 
     Uses flush() instead of commit() — the caller is responsible for
-    committing the transaction and calling cache_balance() afterwards.
+    committing the transaction and calling drop_cached_balance() afterwards.
     This allows atomic commits with other operations (e.g. ride creation).
 
     Returns (charged_amount, new_balance).
     Raises HTTPException(503) on row lock conflict.
     """
     stmt = (
-        select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update(nowait=True)
+        select(CreditBalance)
+        .where(CreditBalance.user_id == user_id)
+        .with_for_update(nowait=True)
+        .execution_options(populate_existing=True)
     )
     try:
         result = await db.execute(stmt)
@@ -136,7 +166,8 @@ async def charge_credits(
         return (0, 0)
 
     current_balance = balance_row.balance
-    charged_amount = min(amount, current_balance)
+    # max(): a refunded purchase can leave the balance below zero.
+    charged_amount = max(0, min(amount, current_balance))
     if charged_amount == 0:
         return (0, current_balance)
 
@@ -203,22 +234,20 @@ async def claim_registration_bonus(db: AsyncSession, email: str) -> bool:
     return cast(CursorResult, result).rowcount == 1
 
 
-async def cache_balance(user_id: UUID, balance: int, redis: Redis) -> None:
-    """Write-through cache for user credit balance.
+async def drop_cached_balance(user_id: UUID, redis: Redis) -> None:
+    """Make the next get_balance() read the database. Call after the commit.
 
-    Called after successful DB commit. On SET failure, deletes the key
-    to prevent stale data (PRD section 7).
+    The new balance is not written here: two commits can reach Redis in the other
+    order, and the older balance would stay for BALANCE_CACHE_TTL.
     """
     cache_key = _balance_key(user_id)
     try:
-        await redis.setex(cache_key, BALANCE_CACHE_TTL, str(balance))
+        # The version first: it stops a reader that has the old balance already.
+        await redis.setex(_version_key(user_id), BALANCE_CACHE_TTL, uuid4().hex)
     except RedisError:
-        logger.warning(
-            "Redis SET failed for %s, deleting to prevent stale cache",
-            cache_key,
-        )
-        with contextlib.suppress(RedisError):
-            await redis.delete(cache_key)
+        logger.warning("Redis SET failed for the version of %s", cache_key)
+    with contextlib.suppress(RedisError):
+        await redis.delete(cache_key)
 
 
 async def get_ride_credit_cost(price: float, db: AsyncSession, redis: Redis) -> int:
@@ -241,6 +270,10 @@ async def get_max_ride_credits(db: AsyncSession, redis: Redis) -> int:
 
 
 ADD_CREDITS_STATEMENT_TIMEOUT = "5s"
+
+
+class InsufficientCreditsError(ValueError):
+    """A deduction would take the balance below zero."""
 
 
 def is_lock_not_available(exc: BaseException) -> bool:
@@ -280,16 +313,23 @@ async def add_credits(
     acceptable latency for infrequent operations like purchases and
     admin adjustments.
 
-    When commit=True (default), commits and writes through to Redis cache.
+    When commit=True (default), commits and drops the cached balance.
     When commit=False, flushes only — caller is responsible for commit
-    and cache update (useful for multi-step atomic transactions).
+    and drop_cached_balance() (useful for multi-step atomic transactions).
 
     Returns new_balance.
-    Raises HTTPException(503) on statement timeout.
+    Raises HTTPException(503) on statement timeout and InsufficientCreditsError when
+    a deduction other than PURCHASE_REFUND would take the balance below zero.
     """
     await db.execute(text(f"SET LOCAL statement_timeout = '{ADD_CREDITS_STATEMENT_TIMEOUT}'"))
 
-    stmt = select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update()
+    # populate_existing: a row this session already loaded would keep its old balance.
+    stmt = (
+        select(CreditBalance)
+        .where(CreditBalance.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
     try:
         result = await db.execute(stmt)
@@ -303,6 +343,8 @@ async def add_credits(
         raise ValueError(f"CreditBalance not found for user {user_id}")
 
     new_balance = balance_row.balance + amount
+    if amount < 0 and new_balance < 0 and tx_type != TransactionType.PURCHASE_REFUND:
+        raise InsufficientCreditsError(f"Balance would be {new_balance}, cannot go below 0")
     balance_row.balance = new_balance
 
     db.add(
@@ -318,7 +360,7 @@ async def add_credits(
 
     if commit:
         await db.commit()
-        await cache_balance(user_id, new_balance, redis)
+        await drop_cached_balance(user_id, redis)
     else:
         await db.flush()
 
@@ -385,8 +427,7 @@ async def refund_credits_in_txn(
     """Refund credits within an existing transaction (flush only, no commit).
 
     Uses SELECT FOR UPDATE NOWAIT — suitable for ping handler hot path.
-    Caller must commit the transaction and call cache_balance() afterwards
-    for Redis write-through.
+    Caller must commit the transaction and call drop_cached_balance() afterwards.
 
     Args:
         user_id: User to refund.
@@ -405,7 +446,10 @@ async def refund_credits_in_txn(
         raise ValueError(f"Refund amount must be positive, got {amount}")
 
     stmt = (
-        select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update(nowait=True)
+        select(CreditBalance)
+        .where(CreditBalance.user_id == user_id)
+        .with_for_update(nowait=True)
+        .execution_options(populate_existing=True)
     )
     result = await db.execute(stmt)
     balance_row = result.scalar_one_or_none()

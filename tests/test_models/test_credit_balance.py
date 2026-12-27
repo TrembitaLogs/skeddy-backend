@@ -41,19 +41,19 @@ async def test_create_credit_balance_success(db_session):
     assert loaded.updated_at is not None
 
 
-# --- Test strategy item 2: CHECK constraint — balance < 0 → IntegrityError ---
+# --- Test strategy item 2: a refunded purchase can leave a debt ---
 
 
-async def test_check_constraint_negative_balance(db_session):
-    """Setting balance below 0 raises IntegrityError (CHECK constraint)."""
+async def test_balance_can_be_negative(db_session):
     user = _make_user()
     db_session.add(user)
     await db_session.flush()
 
     balance = _make_balance(user.id, balance=-1)
     db_session.add(balance)
-    with pytest.raises(IntegrityError):
-        await db_session.flush()
+    await db_session.flush()
+
+    assert balance.balance == -1
 
 
 # --- Test strategy item 3: UNIQUE constraint on user_id — duplicate → IntegrityError ---

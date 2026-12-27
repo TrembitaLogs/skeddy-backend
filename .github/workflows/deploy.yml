@@ -8,6 +8,11 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+# packages: read lets the server pull the image; build-and-push asks for write itself.
+permissions:
+  contents: read
+  packages: read
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}/backend
@@ -88,6 +93,8 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # SHA256 of the server's host key. The action checks nothing while it is empty.
+          fingerprint: ${{ secrets.DEPLOY_SSH_FINGERPRINT }}
           script: |
             export IMAGE_TAG="${{ needs.build-and-push.outputs.image-tag }}"
             export REGISTRY="${{ env.REGISTRY }}"

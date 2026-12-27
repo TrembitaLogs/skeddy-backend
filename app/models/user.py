@@ -30,8 +30,10 @@ class User(Base):
         DateTime(timezone=True), server_default=func.now()
     )
 
+    # passive_deletes: the FK's ON DELETE CASCADE removes the rows. Without it the
+    # ORM first loads every one of them into memory when the account is deleted.
     refresh_tokens = relationship(
-        "RefreshToken", back_populates="user", cascade="all, delete-orphan"
+        "RefreshToken", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
     paired_device = relationship(
         "PairedDevice",
@@ -51,9 +53,11 @@ class User(Base):
         uselist=False,
         cascade="all, delete-orphan",
     )
-    rides = relationship("Ride", back_populates="user", cascade="all, delete-orphan")
+    rides = relationship(
+        "Ride", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
     accept_failures = relationship(
-        "AcceptFailure", back_populates="user", cascade="all, delete-orphan"
+        "AcceptFailure", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
     credit_balance = relationship(
         "CreditBalance",
@@ -65,7 +69,6 @@ class User(Base):
         "CreditTransaction", back_populates="user", passive_deletes=True
     )
     purchase_orders = relationship("PurchaseOrder", back_populates="user", passive_deletes=True)
-    # The FK's ON DELETE CASCADE removes them; the ORM does not load them on delete.
     manual_rides = relationship(
         "ManualRide", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
