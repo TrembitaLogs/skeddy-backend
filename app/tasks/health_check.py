@@ -4,9 +4,11 @@ from datetime import UTC, datetime, timedelta
 
 from firebase_admin import exceptions as firebase_exceptions
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
+from sqlalchemy.orm.attributes import set_committed_value
 
 import app.redis as redis_mod
 from app.config import settings
@@ -103,6 +105,22 @@ def should_reset_offline_notified(
     return elapsed < timedelta(seconds=interval * 2)
 
 
+async def _set_offline_notified(db: AsyncSession, device: PairedDevice, value: bool) -> None:
+    """Store the flag and commit; a device deleted during the cycle is a no-op.
+
+    An ORM attribute write would raise StaleDataError for the deleted row and
+    stop the cycle for every user after it.
+    """
+    await db.execute(
+        update(PairedDevice)
+        .where(PairedDevice.id == device.id)
+        .values(offline_notified=value)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    set_committed_value(device, "offline_notified", value)
+
+
 async def check_device_health() -> None:
     """Background task that checks device health every N minutes.
 
@@ -153,8 +171,7 @@ async def check_device_health() -> None:
                                 device.user_id,
                             )
                             if sent:
-                                device.offline_notified = True
-                                await db.commit()
+                                await _set_offline_notified(db, device, True)
                                 if redis_mod.redis_client is not None:
                                     try:
                                         await remove_device_from_cluster(
@@ -178,8 +195,7 @@ async def check_device_health() -> None:
                                     device.user_id,
                                 )
                         else:
-                            device.offline_notified = True
-                            await db.commit()
+                            await _set_offline_notified(db, device, True)
                             if redis_mod.redis_client is not None:
                                 try:
                                     await remove_device_from_cluster(
@@ -201,8 +217,7 @@ async def check_device_health() -> None:
                         settings.DEFAULT_SEARCH_INTERVAL_SECONDS,
                         now_utc,
                     ):
-                        device.offline_notified = False
-                        await db.commit()
+                        await _set_offline_notified(db, device, False)
                         logger.info(
                             "Device %s back online (user=%s), reset offline_notified",
                             device.device_id,

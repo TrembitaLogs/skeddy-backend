@@ -145,8 +145,17 @@ class UserAdmin(SafeCsvModelView, model=User):
     # Default sort order (newest first)
     column_default_sort: ClassVar = [(User.created_at, True)]
 
-    # Hide sensitive fields from details view
-    column_details_exclude_list: ClassVar = [User.password_hash, User.fcm_token]
+    # Hide sensitive fields, and collections that sqladmin would load whole
+    column_details_exclude_list: ClassVar = [
+        User.password_hash,
+        User.fcm_token,
+        User.refresh_tokens,
+        User.rides,
+        User.accept_failures,
+        User.credit_transactions,
+        User.purchase_orders,
+        User.manual_rides,
+    ]
 
     # Exclude sensitive/complex fields from edit form
     form_excluded_columns: ClassVar = [
@@ -161,6 +170,7 @@ class UserAdmin(SafeCsvModelView, model=User):
         User.search_status,
         User.rides,
         User.accept_failures,
+        User.manual_rides,
         User.credit_balance,
         User.credit_transactions,
         User.purchase_orders,

@@ -475,6 +475,7 @@ async def resend_verification(
     request: Request,
     response: Response,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(require_redis),
 ):
     # Check if already verified
@@ -484,6 +485,9 @@ async def resend_verification(
     # Generate new verification code (overwrites previous in Redis)
     code = generate_six_digit_code()
     await store_verify_code(redis, str(current_user.id), code, email=current_user.email)
+
+    # Return the connection of get_current_user to the pool before the SMTP call.
+    await db.commit()
 
     # Send verification email (failure must not break the endpoint)
     try:
