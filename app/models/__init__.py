@@ -4,6 +4,7 @@ from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction
 from app.models.email_template import EmailTemplate
 from app.models.legacy_credit import LegacyCredit
+from app.models.legacy_restore_attempt import LegacyRestoreAttempt
 from app.models.manual_ride import ManualRide
 from app.models.paired_device import PairedDevice
 from app.models.purchase_order import PurchaseOrder
@@ -22,6 +23,7 @@ __all__ = [
     "CreditTransaction",
     "EmailTemplate",
     "LegacyCredit",
+    "LegacyRestoreAttempt",
     "ManualRide",
     "PairedDevice",
     "PurchaseOrder",
