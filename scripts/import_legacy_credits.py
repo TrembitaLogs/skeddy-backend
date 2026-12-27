@@ -9,9 +9,10 @@ Usage:
 
 Requires: pymysql (install with: uv add --dev pymysql)
 
-Environment variables (or .env):
+Environment variables (only DATABASE_URL is also read from .env):
     DATABASE_URL          — new Skeddy PostgreSQL (already in .env)
-    LEGACY_MYSQL_HOST     — old MySQL host     (default: 198.199.89.199)
+    LEGACY_MYSQL_HOST     — local end of an SSH tunnel to the old MySQL server
+                            (default: 127.0.0.1; other hosts are refused)
     LEGACY_MYSQL_PORT     — old MySQL port     (default: 3306)
     LEGACY_MYSQL_USER     — old MySQL user     (default: skeddy)
     LEGACY_MYSQL_PASSWORD — old MySQL password
@@ -37,7 +38,7 @@ from app.config import settings
 # ---------------------------------------------------------------------------
 # Old MySQL connection settings
 # ---------------------------------------------------------------------------
-MYSQL_HOST = os.getenv("LEGACY_MYSQL_HOST", "198.199.89.199")
+MYSQL_HOST = os.getenv("LEGACY_MYSQL_HOST", "127.0.0.1")
 MYSQL_PORT = int(os.getenv("LEGACY_MYSQL_PORT", "3306"))
 MYSQL_USER = os.getenv("LEGACY_MYSQL_USER", "skeddy")
 MYSQL_PASSWORD = os.getenv("LEGACY_MYSQL_PASSWORD", "")
@@ -152,6 +153,12 @@ def main() -> None:
 
     if not MYSQL_PASSWORD:
         print("ERROR: LEGACY_MYSQL_PASSWORD is not set", file=sys.stderr)
+        sys.exit(1)
+
+    # PyMySQL silently continues without TLS when the server does not offer it, so
+    # only an SSH tunnel protects the personal data on the way.
+    if MYSQL_HOST not in ("localhost", "127.0.0.1"):
+        print("ERROR: open an SSH tunnel and use LEGACY_MYSQL_HOST=127.0.0.1", file=sys.stderr)
         sys.exit(1)
 
     rows = fetch_from_mysql()

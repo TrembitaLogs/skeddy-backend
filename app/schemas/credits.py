@@ -21,6 +21,9 @@ class PurchaseRequest(BaseModel):
     def validate_purchase_token(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("purchase_token must not be blank")
+        # Reaches log lines: a line break would let a client forge records.
+        if not v.isprintable():
+            raise ValueError("purchase_token must not contain control characters")
         return v
 
 
