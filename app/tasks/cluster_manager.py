@@ -214,11 +214,14 @@ async def cleanup_stale_cluster_keys(
     redis,
     current_cluster_ids: set[str],
     current_device_ids: set[str],
+    eligible_device_ids: set[str],
 ) -> None:
     """Remove cluster keys that are no longer part of the active set.
 
     Unlike ``clear_cluster_keys`` this only deletes *stale* keys so
     there is never a window where valid cluster data is missing.
+    A device outside ``eligible_device_ids`` has stopped searching: its mapping
+    expires by itself, so that a quick restart returns it to its cluster.
     """
     keep_keys: set[str] = set()
     for cid in current_cluster_ids:
@@ -233,7 +236,15 @@ async def cleanup_stale_cluster_keys(
         cursor = 0
         while True:
             cursor, keys = await redis.scan(cursor=cursor, match=pattern, count=200)
-            stale = [k for k in keys if k not in keep_keys]
+            stale = [
+                k
+                for k in keys
+                if k not in keep_keys
+                and (
+                    pattern != "device_cluster:*"
+                    or k.removeprefix("device_cluster:") in eligible_device_ids
+                )
+            ]
             if stale:
                 await redis.delete(*stale)
             if cursor == 0:
@@ -348,7 +359,12 @@ async def run_cluster_manager() -> None:
                 # Step 7: Remove stale keys that no longer belong to active clusters
                 current_cluster_ids = set(clusters.keys())
                 current_device_ids = {d["device_id"] for devs in clusters.values() for d in devs}
-                await cleanup_stale_cluster_keys(_redis, current_cluster_ids, current_device_ids)
+                await cleanup_stale_cluster_keys(
+                    _redis,
+                    current_cluster_ids,
+                    current_device_ids,
+                    eligible_device_ids={d["device_id"] for d in device_dicts},
+                )
 
                 logger.info(
                     "Cluster manager: rebuilt %d cluster(s) from %d device(s)",

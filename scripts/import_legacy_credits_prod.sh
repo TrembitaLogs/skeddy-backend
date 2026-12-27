@@ -66,8 +66,15 @@ SQL
   cat "$DATA_FILE"
   cat <<'SQL'
 \.
--- An old user whose phone or license changed since the last import must not get a
--- second row: drop the unclaimed one, and skip users who already claimed.
+-- Two imports at once could each insert a row for the same old user. The same lock
+-- is in import_legacy_credits.py.
+SELECT pg_advisory_xact_lock(hashtext('legacy_credits_import'));
+-- One row per old user. Earlier imports could leave an unclaimed row next to a
+-- claimed one: drop it, or the credits could be claimed twice.
+DELETE FROM legacy_credits lc USING legacy_credits claimed
+WHERE claimed.old_user_id = lc.old_user_id
+  AND claimed.claimed_at IS NOT NULL AND lc.claimed_at IS NULL;
+-- The phone or license changed since the last import: drop the unclaimed old row.
 DELETE FROM legacy_credits lc USING _staging s
 WHERE lc.old_user_id = s.old_user_id AND lc.claimed_at IS NULL
   AND (lc.phone_number, lc.license_number) IS DISTINCT FROM (s.phone_number, s.license_number);
@@ -81,6 +88,7 @@ WHERE NOT EXISTS (
 )
 ON CONFLICT (phone_number, license_number)
 DO UPDATE SET
+  old_user_id = EXCLUDED.old_user_id,
   balance = EXCLUDED.balance,
   name = EXCLUDED.name,
   email = EXCLUDED.email

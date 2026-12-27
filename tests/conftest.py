@@ -1,4 +1,5 @@
 import asyncio
+import json
 import types
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
@@ -6,6 +7,7 @@ from uuid import UUID
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -20,6 +22,8 @@ from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.user import User
 from app.redis import get_redis
+from app.services.auth_service import _IF_SAME_CODE_LUA
+from app.services.credit_service import _CACHE_IF_SAME_VERSION_LUA
 
 
 @pytest.fixture(autouse=True)
@@ -158,7 +162,29 @@ async def fake_redis():
         # TTL is ignored in the fake store, but key must exist
         return 1 if key in store else 0
 
+    async def mock_eval(script, numkeys, *args):
+        # Mirrors the scripts; the scripts themselves run in the real_redis tests.
+        if script == _CACHE_IF_SAME_VERSION_LUA:
+            key, version_key, version, _ttl, balance = args
+            if store.get(version_key, "") != version:
+                return 0
+            store[key] = balance
+            return 1
+        assert script == _IF_SAME_CODE_LUA
+        keys, (record, action) = args[:numkeys], args[numkeys:]
+        if keys[0] not in store:
+            return 0
+        current, expected = json.loads(store[keys[0]]), json.loads(record)
+        if any(current.get(f) != expected.get(f) for f in ("code_hash", "issued_us")):
+            return 0
+        if action == "delete":
+            await mock_delete(*keys)
+        else:
+            store[keys[0]] = record
+        return 1
+
     redis = AsyncMock()
+    redis.eval = AsyncMock(side_effect=mock_eval)
     redis.get = AsyncMock(side_effect=mock_get)
     redis.setex = AsyncMock(side_effect=mock_setex)
     redis.set = AsyncMock(side_effect=mock_set)
@@ -172,6 +198,18 @@ async def fake_redis():
     redis.ping = AsyncMock(return_value=True)
     redis._store = store
     return redis
+
+
+@pytest_asyncio.fixture
+async def real_redis():
+    client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    try:
+        await client.ping()
+    except Exception:
+        await client.aclose()
+        pytest.skip("real Redis not available")
+    yield client
+    await client.aclose()
 
 
 @pytest_asyncio.fixture

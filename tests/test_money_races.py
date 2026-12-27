@@ -1,12 +1,14 @@
 """Balances and old credits stay correct under concurrent changes and re-imports."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
@@ -16,7 +18,7 @@ from app.models.user import User
 from app.services.credit_service import add_credits, charge_credits, refund_credits_in_txn
 from app.services.google_play_service import GooglePlayService
 from scripts import import_legacy_credits
-from scripts.import_legacy_credits import PG_DELETE_MOVED, PG_UPSERT
+from tests.conftest import _test_engine
 
 
 @pytest.fixture
@@ -72,15 +74,13 @@ def _row(old_user_id: int, phone: str, balance: int) -> dict:
     }
 
 
-async def _import_python(db, row: dict) -> None:
-    params = {**row, "id": uuid.UUID(row["id"])}
-    delete = {k: params[k] for k in ("old_user_id", "phone_number", "license_number")}
-    await db.execute(PG_DELETE_MOVED, delete)
-    await db.execute(PG_UPSERT, params)
+async def _import_python(db, *rows: dict) -> None:
+    prepared = [{**row, "id": uuid.UUID(row["id"])} for row in rows]
+    await (await db.connection()).run_sync(import_legacy_credits.write_rows, prepared)
 
 
-async def _import_shell(db, row: dict) -> None:
-    """Run the SQL of the production script, with the COPY replaced by one INSERT."""
+async def _import_shell(db, *rows: dict) -> None:
+    """Run the SQL of the production script, with the COPY replaced by an INSERT."""
     script = Path("scripts/import_legacy_credits_prod.sh").read_text()
     head, tail = script.split("cat <<'SQL'\n")[1:]
     sql = head.split("SQL\n")[0] + tail.split("\\.\n")[1].split("SELECT count(*) AS total")[0]
@@ -92,10 +92,19 @@ async def _import_shell(db, row: dict) -> None:
                     "INSERT INTO _staging VALUES "
                     "(:old_user_id, :phone_number, :license_number, NULL, NULL, :balance)"
                 ),
-                {k: v for k, v in row.items() if k not in ("id", "name", "email")},
+                [{k: v for k, v in r.items() if k not in ("id", "name", "email")} for r in rows],
             )
         elif statement.strip():
             await db.execute(text(statement))
+
+
+async def _stored(db) -> list[tuple]:
+    rows = await db.execute(
+        select(LegacyCredit.old_user_id, LegacyCredit.phone_number, LegacyCredit.balance).order_by(
+            LegacyCredit.old_user_id
+        )
+    )
+    return [tuple(r) for r in rows]
 
 
 @pytest.mark.parametrize("run_import", [_import_python, _import_shell])
@@ -108,13 +117,60 @@ async def test_reimport_keeps_one_row_per_old_user(db_session, run_import, claim
     await run_import(db_session, _row(1, "+2", 20))
     await run_import(db_session, _row(2, "+3", 30))
 
-    rows = await db_session.execute(
-        select(LegacyCredit.old_user_id, LegacyCredit.phone_number, LegacyCredit.balance).order_by(
-            LegacyCredit.old_user_id
-        )
-    )
     first = (1, "+1", 10) if claimed else (1, "+2", 20)
-    assert [tuple(r) for r in rows] == [first, (2, "+3", 30)]
+    assert await _stored(db_session) == [first, (2, "+3", 30)]
+
+
+@pytest.mark.parametrize("run_import", [_import_python, _import_shell])
+async def test_import_drops_an_unclaimed_row_next_to_a_claimed_one(db_session, run_import):
+    """Left by earlier imports; it matches the source, so it is not a moved row."""
+    for phone, claimed_at in (("+1", datetime.now(UTC)), ("+2", None)):
+        row = {**_row(1, phone, 10), "id": uuid.uuid4()}
+        db_session.add(LegacyCredit(**row, claimed_at=claimed_at))
+    await db_session.flush()
+
+    await run_import(db_session, _row(1, "+2", 10))
+
+    assert await _stored(db_session) == [(1, "+1", 10)]
+
+
+@pytest.mark.parametrize("run_import", [_import_python, _import_shell])
+async def test_phone_passed_to_another_user_keeps_both_balances(
+    db_session, run_import, monkeypatch
+):
+    monkeypatch.setattr(import_legacy_credits, "BATCH_SIZE", 1)
+    await run_import(db_session, _row(1, "+1", 10), _row(2, "+2", 20))
+
+    await run_import(db_session, _row(1, "+2", 11), _row(2, "+3", 21))
+
+    assert await _stored(db_session) == [(1, "+2", 11), (2, "+3", 21)]
+
+
+@pytest.mark.parametrize("run_import", [_import_python, _import_shell])
+async def test_row_taken_over_from_a_deleted_user_gets_the_new_owner(db_session, run_import):
+    await run_import(db_session, _row(2, "+1", 20))
+
+    await run_import(db_session, _row(1, "+1", 10))
+
+    assert await _stored(db_session) == [(1, "+1", 10)]
+
+
+@pytest.mark.parametrize("run_import", [_import_python, _import_shell])
+async def test_parallel_imports_keep_one_row_per_old_user(run_import):
+    # Real connections: the race is between two transactions.
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession)
+    async with maker() as first, maker() as second:
+        try:
+            await run_import(first, _row(1, "+1", 10))
+            other = asyncio.create_task(run_import(second, _row(1, "+2", 20)))
+            await asyncio.sleep(0.5)
+            await first.commit()
+            await other
+            await second.commit()
+            assert await _stored(second) == [(1, "+2", 20)]
+        finally:
+            await second.execute(delete(LegacyCredit))
+            await second.commit()
 
 
 async def test_final_import_closes_credits_already_restored_by_a_moved_account(db_session):

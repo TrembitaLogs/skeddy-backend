@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import app.redis as redis_mod
 from app.database import AsyncSessionLocal
 from app.models.ride import Ride
-from app.services.credit_service import cache_balance
+from app.services.credit_service import drop_cached_balance
 from app.services.fcm_service import send_ride_credit_refunded
 from app.services.ping_service import process_expired_verifications
 
@@ -54,13 +54,13 @@ async def process_user_verifications(user_id: UUID, db: AsyncSession, redis: Red
     """Process expired ride verifications for one user and handle side effects.
 
     Delegates to ``process_expired_verifications`` (shared with ping handler),
-    then commits the transaction, updates Redis balance cache, and sends FCM
+    then commits the transaction, drops the cached balance, and sends FCM
     push notifications for any cancelled rides with refunds.
 
     Args:
         user_id: User whose expired rides to process.
         db: Database session (will be committed by this function).
-        redis: Redis client for balance cache writes.
+        redis: Redis client of the balance cache.
 
     Returns:
         List of dicts for each CANCELLED ride that was refunded::
@@ -71,8 +71,7 @@ async def process_user_verifications(user_id: UUID, db: AsyncSession, redis: Red
     await db.commit()
 
     if cancelled_rides:
-        last_balance = cancelled_rides[-1]["new_balance"]
-        await cache_balance(user_id, last_balance, redis)
+        await drop_cached_balance(user_id, redis)
 
         for refund_info in cancelled_rides:
             try:

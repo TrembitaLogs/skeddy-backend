@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.dependencies.auth import get_current_user
 from app.middleware.rate_limiter import get_user_key, limiter
-from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import TransactionType
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
 from app.models.user import User
@@ -31,7 +30,7 @@ from app.schemas.errors import BEARER_TOKEN_ERRORS, responses_for
 from app.services.config_service import get_credit_products
 from app.services.credit_service import (
     add_credits,
-    cache_balance,
+    drop_cached_balance,
     get_balance,
     is_duplicate_purchase_credit,
 )
@@ -578,26 +577,17 @@ async def restore_legacy_credits(
         raise HTTPException(status_code=409, detail="ALREADY_RESTORED")
 
     if result.status == RestoreStatus.RATE_LIMITED:
-        response.headers["Retry-After"] = str(result.retry_after_seconds)
         raise HTTPException(
             status_code=429,
-            detail={
-                "error": "RATE_LIMIT_EXCEEDED",
-                "retry_after_seconds": result.retry_after_seconds,
-            },
+            detail="RATE_LIMIT_EXCEEDED",
+            headers={"Retry-After": str(result.retry_after_seconds)},
         )
 
     if result.status == RestoreStatus.NO_MATCH:
         raise HTTPException(status_code=404, detail="NO_MATCH")
 
-    # SUCCESS — commit and update cache
+    # SUCCESS
     await db.commit()
-
-    balance_row = await db.execute(
-        select(CreditBalance.balance).where(CreditBalance.user_id == current_user.id)
-    )
-    balance = balance_row.scalar_one_or_none()
-    if balance is not None:
-        await cache_balance(current_user.id, balance, redis)
+    await drop_cached_balance(current_user.id, redis)
 
     return RestoreCreditsResponse(restored_credits=result.restored_credits)

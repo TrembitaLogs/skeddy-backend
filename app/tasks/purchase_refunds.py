@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
 from app.database import AsyncSessionLocal
-from app.models.credit_transaction import TransactionType
+from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.paired_device import PairedDevice
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
 from app.services.cluster_service import remove_device_from_cluster
@@ -49,7 +49,10 @@ async def find_unprocessed_orders(tokens: list[str], db: AsyncSession) -> list[U
 
 
 async def apply_refund(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
-    """Mark the order REFUNDED and deduct its credits if they were given.
+    """Mark the order REFUNDED and deduct the credits that its PURCHASE transaction gave.
+
+    The status does not tell whether they were given: a credited order can still be
+    CONSUMED until recovery closes it.
 
     The row lock serializes this with a purchase request or recovery that is
     crediting the same order: it either finishes first, and its credits are
@@ -67,14 +70,25 @@ async def apply_refund(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
     if order is None or order.status == PurchaseStatus.REFUNDED.value:
         return False
 
-    credited = order.status == PurchaseStatus.VERIFIED.value
-    user_id, credits = order.user_id, order.credits_amount
-    order.status = PurchaseStatus.REFUNDED.value
-    if not credited or user_id is None:  # never credited, or the account is deleted
+    purchase = (
+        await db.execute(
+            select(CreditTransaction.user_id, CreditTransaction.amount).where(
+                CreditTransaction.reference_id == order_id,
+                CreditTransaction.type == TransactionType.PURCHASE,
+            )
+        )
+    ).one_or_none()
+    old_status, order.status = order.status, PurchaseStatus.REFUNDED.value
+    if purchase is None or purchase.user_id is None:  # never credited, or a deleted account
         await db.commit()
-        logger.info("PURCHASE_REFUNDED (nothing to deduct): order_id=%s", order_id)
+        logger.info(
+            "PURCHASE_REFUNDED (nothing to deduct): order_id=%s, old_status=%s",
+            order_id,
+            old_status,
+        )
         return False
 
+    user_id, credits = purchase.user_id, purchase.amount
     new_balance = await add_credits(  # commits together with the status
         user_id=user_id,
         amount=-credits,

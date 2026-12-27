@@ -208,7 +208,7 @@ async def test_cleanup_stale_cluster_keys_removes_only_stale():
     # Simulate existing keys: cluster c1 (current) and c2 (stale)
     async def mock_scan(cursor=0, match="", count=200):
         if "device_cluster" in match:
-            return (0, ["device_cluster:d1", "device_cluster:d_old"])
+            return (0, ["device_cluster:d1", "device_cluster:d_old", "device_cluster:d_paused"])
         if match == "cluster:*":
             return (0, ["cluster:c1", "cluster:c2"])
         if "cluster_members" in match:
@@ -224,6 +224,7 @@ async def test_cleanup_stale_cluster_keys_removes_only_stale():
         mock_redis,
         current_cluster_ids={"c1"},
         current_device_ids={"d1"},
+        eligible_device_ids={"d1", "d_old"},
     )
 
     # Collect all deleted keys across calls
@@ -238,6 +239,7 @@ async def test_cleanup_stale_cluster_keys_removes_only_stale():
     assert "cluster_last_search:c2" in deleted
     # Current keys should NOT be deleted
     assert "device_cluster:d1" not in deleted
+    assert "device_cluster:d_paused" not in deleted  # stopped searching, may come back
     assert "cluster:c1" not in deleted
     assert "cluster_members:c1" not in deleted
     assert "cluster_last_search:c1" not in deleted
@@ -262,6 +264,7 @@ async def test_cleanup_stale_cluster_keys_nothing_stale():
         mock_redis,
         current_cluster_ids={"c1"},
         current_device_ids={"d1"},
+        eligible_device_ids={"d1"},
     )
 
     mock_redis.delete.assert_not_called()
