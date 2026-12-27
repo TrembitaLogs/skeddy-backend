@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.ride import Ride
 from app.schemas.fcm import NotificationType, create_ride_accepted_payload
 from app.services.cluster_service import penalize_device_in_cluster
-from app.services.credit_service import cache_balance, charge_credits, get_ride_credit_cost
+from app.services.credit_service import charge_credits, drop_cached_balance, get_ride_credit_cost
 from app.services.fcm_service import send_credits_depleted, send_push
 from app.services.ride_service.crud import create_ride, get_user_fcm_token
 
@@ -58,7 +58,7 @@ async def create_ride_with_charge(
     await db.commit()
 
     if charged > 0:
-        await cache_balance(user_id, new_balance, redis)
+        await drop_cached_balance(user_id, redis)
 
     if device_id:
         try:

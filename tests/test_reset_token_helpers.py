@@ -159,20 +159,6 @@ async def test_delete_reset_code_removes_key(fake_redis):
 # ===========================================================================
 
 
-@pytest.fixture
-async def real_redis():
-    from redis.asyncio import Redis
-
-    client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
-    try:
-        await client.ping()
-    except Exception:
-        await client.aclose()
-        pytest.skip("real Redis not available")
-    yield client
-    await client.aclose()
-
-
 async def _forget(redis, email: str) -> None:
     async for key in redis.scan_iter(f"*:{email}*"):
         await redis.delete(key)

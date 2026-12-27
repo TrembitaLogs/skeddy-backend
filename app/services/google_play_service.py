@@ -143,6 +143,26 @@ class GooglePlayService:
             already_consumed=consumption_state == 1,
         )
 
+    async def list_voided_purchase_tokens(self) -> list[str]:
+        """Tokens of one-time purchases refunded, canceled or charged back.
+
+        Covers the last 30 days, the longest period that Google reports.
+        """
+        loop = asyncio.get_running_loop()
+        tokens: list[str] = []
+        page: str | None = None
+        while True:
+            request = (
+                self._service.purchases()
+                .voidedpurchases()
+                .list(packageName=self._package_name, token=page)
+            )
+            response = await loop.run_in_executor(None, request.execute)
+            tokens += [v["purchaseToken"] for v in response.get("voidedPurchases", [])]
+            page = response.get("tokenPagination", {}).get("nextPageToken")
+            if not page:
+                return tokens
+
     async def consume_purchase(self, product_id: str, purchase_token: str) -> bool:
         """Consume a verified purchase via Google Play Developer API.
 

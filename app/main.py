@@ -44,6 +44,7 @@ from app.tasks.data_cleanup import cleanup_old_data
 from app.tasks.health_check import check_device_health
 from app.tasks.low_balance_reminder import run_low_balance_reminder
 from app.tasks.purchase_recovery import run_purchase_recovery
+from app.tasks.purchase_refunds import run_purchase_refunds
 from app.tasks.ride_verification import run_verification_fallback
 from app.tasks.token_cleanup import cleanup_expired_tokens
 from app.utils.task_supervisor import supervise
@@ -98,6 +99,7 @@ async def lifespan(app: FastAPI):
         supervise(run_low_balance_reminder, name="low-balance-reminder"),
         supervise(run_verification_fallback, name="ride-verification"),
         supervise(run_purchase_recovery, name="purchase-recovery"),
+        supervise(run_purchase_refunds, name="purchase-refunds"),
         supervise(run_balance_reconciliation, name="balance-reconciliation"),
         supervise(run_cluster_manager, name="cluster-manager"),
     ]

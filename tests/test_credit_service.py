@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from unittest.mock import AsyncMock
@@ -5,8 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.app_config import AppConfig
 from app.models.credit_balance import CreditBalance
@@ -16,9 +18,9 @@ from app.services.credit_service import (
     BALANCE_CACHE_TTL,
     _balance_key,
     add_credits,
-    cache_balance,
     charge_credits,
     create_balance_with_bonus,
+    drop_cached_balance,
     get_balance,
     get_ride_credit_cost,
     low_balance_notified_key,
@@ -108,7 +110,7 @@ async def test_get_balance_no_row_returns_zero(db_session, fake_redis):
 
 
 # ---------------------------------------------------------------------------
-# Test 5: Cache miss — verify setex called with correct TTL
+# Test 5: Cache miss — cached with the correct TTL
 # ---------------------------------------------------------------------------
 
 
@@ -126,7 +128,14 @@ async def test_get_balance_caches_with_correct_ttl(db_session, fake_redis):
 
     await get_balance(user.id, db_session, fake_redis)
 
-    fake_redis.setex.assert_called_once_with(cache_key, BALANCE_CACHE_TTL, "100")
+    script_args = fake_redis.eval.call_args.args[2:]
+    assert script_args == (
+        cache_key,
+        f"user_balance_version:{user.id}",
+        "",
+        str(BALANCE_CACHE_TTL),
+        "100",
+    )
 
 
 # ===========================================================================
@@ -194,18 +203,17 @@ async def test_create_balance_with_bonus_creates_transaction(db_session, fake_re
 
 
 # ---------------------------------------------------------------------------
-# Test 9: cache_balance updates Redis correctly
+# Test 9: drop_cached_balance removes the cached value
 # ---------------------------------------------------------------------------
 
 
-async def test_cache_balance_updates_redis(fake_redis):
-    """cache_balance writes balance to Redis with correct TTL."""
+async def test_drop_cached_balance(fake_redis):
     user_id = uuid.uuid4()
-    await cache_balance(user_id, 42, fake_redis)
+    fake_redis._store[_balance_key(user_id)] = "42"
 
-    cache_key = _balance_key(user_id)
-    assert fake_redis._store.get(cache_key) == "42"
-    fake_redis.setex.assert_called_once_with(cache_key, BALANCE_CACHE_TTL, "42")
+    await drop_cached_balance(user_id, fake_redis)
+
+    assert _balance_key(user_id) not in fake_redis._store
 
 
 # ---------------------------------------------------------------------------
@@ -230,12 +238,11 @@ async def test_create_balance_with_bonus_redis_unavailable(db_session):
 
 
 # ---------------------------------------------------------------------------
-# Test 11: cache_balance deletes key on SET failure
+# Test 11: drop_cached_balance deletes the key when SET fails
 # ---------------------------------------------------------------------------
 
 
-async def test_cache_balance_redis_set_failure_deletes_key(fake_redis):
-    """cache_balance deletes key on SET failure to prevent stale data."""
+async def test_drop_cached_balance_redis_set_failure_deletes_key(fake_redis):
     user_id = uuid.uuid4()
     cache_key = _balance_key(user_id)
 
@@ -245,19 +252,19 @@ async def test_cache_balance_redis_set_failure_deletes_key(fake_redis):
     # Make setex fail
     fake_redis.setex = AsyncMock(side_effect=RedisError("write failed"))
 
-    await cache_balance(user_id, 42, fake_redis)
+    await drop_cached_balance(user_id, fake_redis)
 
     # Key should be deleted to prevent stale cache
     assert cache_key not in fake_redis._store
 
 
 # ---------------------------------------------------------------------------
-# Test 12: cache_balance handles total Redis failure gracefully
+# Test 12: drop_cached_balance handles total Redis failure gracefully
 # ---------------------------------------------------------------------------
 
 
-async def test_cache_balance_total_redis_failure():
-    """cache_balance handles both SET and DELETE failures gracefully."""
+async def test_drop_cached_balance_total_redis_failure():
+    """drop_cached_balance handles both SET and DELETE failures gracefully."""
     user_id = uuid.uuid4()
 
     broken_redis = AsyncMock()
@@ -265,7 +272,7 @@ async def test_cache_balance_total_redis_failure():
     broken_redis.delete = AsyncMock(side_effect=RedisError("delete failed"))
 
     # Should not raise
-    await cache_balance(user_id, 42, broken_redis)
+    await drop_cached_balance(user_id, broken_redis)
 
 
 # ===========================================================================
@@ -561,12 +568,12 @@ async def test_add_credits_reference_id_none(db_session, fake_redis):
 
 
 # ---------------------------------------------------------------------------
-# Test 23: Redis cache updated after add_credits
+# Test 23: Cached balance dropped after add_credits
 # ---------------------------------------------------------------------------
 
 
-async def test_add_credits_updates_redis_cache(db_session, fake_redis):
-    """add_credits writes new balance to Redis cache via write-through."""
+async def test_add_credits_drops_cached_balance(db_session, fake_redis):
+    """The next read after add_credits gives the new balance."""
     user = _make_user()
     db_session.add(user)
     await db_session.flush()
@@ -575,10 +582,11 @@ async def test_add_credits_updates_redis_cache(db_session, fake_redis):
     db_session.add(cb)
     await db_session.flush()
 
+    assert await get_balance(user.id, db_session, fake_redis) == 10  # cached
+
     await add_credits(user.id, 25, TransactionType.PURCHASE, uuid.uuid4(), db_session, fake_redis)
 
-    cache_key = _balance_key(user.id)
-    assert fake_redis._store.get(cache_key) == "35"
+    assert await get_balance(user.id, db_session, fake_redis) == 35
 
 
 # ---------------------------------------------------------------------------
@@ -946,3 +954,72 @@ async def test_get_ride_credit_cost_redis_unavailable(db_session):
     # No AppConfig → uses defaults
     result = await get_ride_credit_cost(45.0, db_session, broken_redis)
     assert result == 2
+
+
+# ===========================================================================
+# Balance cache under concurrent changes (real Redis)
+# ===========================================================================
+
+
+class _DelayedWrites:
+    """Redis whose writes to the balance cache wait until `released` is set."""
+
+    def __init__(self, redis):
+        self._redis = redis
+        self.reached = asyncio.Event()
+        self.released = asyncio.Event()
+
+    def __getattr__(self, name):
+        return getattr(self._redis, name)
+
+    async def _wait(self):
+        self.reached.set()
+        await self.released.wait()
+
+    async def setex(self, *args):
+        await self._wait()
+        return await self._redis.setex(*args)
+
+    async def eval(self, *args):
+        await self._wait()
+        return await self._redis.eval(*args)
+
+
+@pytest.mark.parametrize("slow", ["change", "read"])
+async def test_late_redis_write_does_not_bring_an_old_balance_back(real_redis, slow):
+    """A change to 25 or a read of 25 reaches Redis only after the change to 0."""
+    from tests.conftest import _test_engine
+
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+    delayed = _DelayedWrites(real_redis)
+
+    async def change(amount, redis):
+        async with maker() as db:
+            await add_credits(user.id, amount, TransactionType.ADMIN_ADJUSTMENT, None, db, redis)
+
+    async def read(redis):
+        async with maker() as db:
+            return await get_balance(user.id, db, redis)
+
+    async with maker() as db:
+        user = _make_user()
+        db.add(user)
+        await db.flush()
+        db.add(CreditBalance(user_id=user.id, balance=0 if slow == "change" else 25))
+        await db.commit()
+    try:
+        first = asyncio.create_task(change(25, delayed) if slow == "change" else read(delayed))
+        await asyncio.wait_for(delayed.reached.wait(), 5)
+        await change(-25, real_redis)
+        delayed.released.set()
+        await first
+
+        assert await read(real_redis) == 0
+        assert await read(real_redis) == 0  # and from the cache
+        assert await real_redis.get(_balance_key(user.id)) == "0"
+    finally:
+        await real_redis.delete(_balance_key(user.id), f"user_balance_version:{user.id}")
+        async with maker() as db:
+            await db.execute(delete(CreditTransaction).where(CreditTransaction.user_id == user.id))
+            await db.execute(delete(User).where(User.id == user.id))
+            await db.commit()

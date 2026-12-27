@@ -23,6 +23,7 @@ from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.ride import Ride
 from app.models.user import User
+from app.services.credit_service import get_balance
 from app.tasks.ride_verification import (
     get_users_with_expired_rides,
     process_user_verifications,
@@ -264,8 +265,7 @@ class TestProcessUserVerifications:
         mock_fcm.assert_called_once_with(db_session, user.id, ride.id, 3, 8)
 
         # Redis cache updated
-        cached = fake_redis._store.get(f"user_balance:{user.id}")
-        assert cached == "8"
+        assert await get_balance(user.id, db_session, fake_redis) == 8
 
     @pytest.mark.asyncio
     async def test_fcm_failure_does_not_crash(self, db_session, fake_redis):
