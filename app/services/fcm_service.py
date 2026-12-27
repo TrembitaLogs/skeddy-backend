@@ -71,9 +71,16 @@ async def update_user_fcm_token(db: AsyncSession, user_id: UUID, fcm_token: str)
     logger.info("Updated FCM token for user %s", user_id)
 
 
-async def clear_fcm_token(db: AsyncSession, user_id: UUID) -> None:
-    """Clear the FCM token for a user when the token is no longer valid."""
-    await db.execute(update(User).where(User.id == user_id).values(fcm_token=None))
+async def clear_fcm_token(db: AsyncSession, user_id: UUID, rejected: str | None = None) -> None:
+    """Clear the FCM token of a user.
+
+    With ``rejected``, only if it is still that token: the device may have
+    registered a new one while the push was being sent.
+    """
+    stmt = update(User).where(User.id == user_id)
+    if rejected is not None:
+        stmt = stmt.where(User.fcm_token == rejected)
+    await db.execute(stmt.values(fcm_token=None))
     await db.commit()
     logger.info("Cleared FCM token for user %s", user_id)
 
@@ -154,14 +161,14 @@ async def send_push(
                 "FCM token unregistered or foreign for user %s, clearing token",
                 user_id,
             )
-            await clear_fcm_token(db, user_id)
+            await clear_fcm_token(db, user_id, fcm_token)
             return False
         except exceptions.InvalidArgumentError:
             logger.warning(
                 "FCM invalid argument for user %s, clearing token",
                 user_id,
             )
-            await clear_fcm_token(db, user_id)
+            await clear_fcm_token(db, user_id, fcm_token)
             return False
         except (exceptions.FirebaseError, OSError) as e:
             if attempt < 2:
