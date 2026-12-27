@@ -35,7 +35,7 @@ async def test_request_reset_existing_email_sends_code(mock_send, app_client):
     )
 
     assert response.status_code == 200
-    assert response.json() == {"ok": True}
+    assert response.json()["ok"] is True
     mock_send.assert_awaited_once()
     call_args = mock_send.call_args
     assert call_args[0][0] == _TEST_EMAIL
@@ -74,8 +74,8 @@ async def test_request_reset_stores_code_in_redis(mock_send, app_client, fake_re
     # Verify setex was called with correct TTL (900 seconds)
     setex_calls = fake_redis.setex.call_args_list
     code_setex = [c for c in setex_calls if "reset_code:redis-check@example.com" in str(c)]
-    assert len(code_setex) == 1
-    assert code_setex[0][0][1] == 900
+    assert len(code_setex) == 2  # under the reset_id and as the latest code
+    assert {c[0][1] for c in code_setex} == {900}
 
 
 # --- Test Strategy: 3. Non-existent email → 200 (enumeration protection) ---
@@ -90,7 +90,7 @@ async def test_request_reset_nonexistent_email_returns_200(mock_send, app_client
     )
 
     assert response.status_code == 200
-    assert response.json() == {"ok": True}
+    assert set(response.json()) == {"ok", "reset_id"}  # the same as for a known email
     mock_send.assert_not_awaited()
 
 
@@ -178,7 +178,7 @@ async def test_request_reset_smtp_failure_still_returns_200(mock_send, app_clien
     )
 
     assert response.status_code == 200
-    assert response.json() == {"ok": True}
+    assert response.json()["ok"] is True
     mock_send.assert_awaited_once()
 
 
