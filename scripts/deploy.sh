@@ -84,8 +84,9 @@ done
 # The backup script is a single-file bind mount: rsync replaces the inode, so
 # the running container keeps the old script. Recreate it to pick up the new
 # script and create /backups/control for the admin actions.
+# Compose does not see a changed file, so without --force-recreate it does nothing.
 echo "==> Recreating backup service..."
-docker compose ${COMPOSE_FILES} up -d --no-deps backup
+docker compose ${COMPOSE_FILES} up -d --no-deps --force-recreate backup
 
 # --- 7. Cleanup old images ---
 echo "==> Cleaning up old images..."
