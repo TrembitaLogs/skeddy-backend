@@ -309,7 +309,7 @@ class TestSendPushUnregisteredError:
             )
 
             assert result is False
-            mock_clear.assert_called_once_with(mock_db, user_id)
+            mock_clear.assert_called_once_with(mock_db, user_id, "test_token")
 
     async def test_no_retry(self, user_id):
         """UnregisteredError should NOT trigger retries."""
@@ -364,7 +364,7 @@ class TestSendPushInvalidArgumentError:
             )
 
             assert result is False
-            mock_clear.assert_called_once_with(mock_db, user_id)
+            mock_clear.assert_called_once_with(mock_db, user_id, "test_token")
 
     async def test_no_retry(self, user_id):
         """InvalidArgumentError should NOT trigger retries."""
