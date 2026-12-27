@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from firebase_admin import messaging
+from firebase_admin.exceptions import InvalidArgumentError
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import DBAPIError
 
@@ -15,7 +16,7 @@ from app.models.accept_failure import AcceptFailure
 from app.models.paired_device import PairedDevice
 from app.models.ride import Ride
 from app.models.user import User
-from app.schemas.ping import AcceptFailureItem
+from app.schemas.ping import AcceptFailureItem, RideStatusReport
 from app.services import email_service
 from app.services.fcm_service import send_push
 from app.services.ping_service import stats, verification
@@ -101,6 +102,48 @@ async def test_verify_rides_limit_reaches_every_ride(db_session, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_verify_rides_limit_reaches_every_ride_near_the_deadline(db_session, monkeypatch):
+    """Interval 0: the ride past the limit comes with the next ping, not never."""
+    monkeypatch.setattr(verification, "MAX_VERIFY_RIDES", 2)
+    user = await _user(db_session)
+    rides = [_ride(user, datetime.now(UTC) + timedelta(minutes=m)) for m in (5, 6, 7)]
+    db_session.add_all([*rides, _ride(user, datetime.now(UTC) + timedelta(days=9))])
+    await db_session.commit()
+
+    batches = []
+    for _ in range(2):
+        batches.append(
+            await verification.build_verify_rides(db_session, user.id, 0, 3_600_000, None)
+        )
+        await db_session.commit()
+
+    assert batches[0] == [rides[0].ride_hash, rides[1].ride_hash]
+    assert batches[1] == [rides[2].ride_hash, rides[0].ride_hash]
+
+
+@pytest.mark.asyncio
+async def test_report_reaches_a_pending_ride_behind_many_decided_ones(db_session):
+    user = await _user(db_session)
+    now = datetime.now(UTC)
+    pending = _ride(user, now + timedelta(hours=1), created_at=now - timedelta(days=1))
+    decided = [_ride(user, now, verification_status="CONFIRMED") for _ in range(501)]
+    for ride in decided:
+        ride.ride_hash = pending.ride_hash
+    db_session.add_all([pending, *decided])
+    await db_session.commit()
+    report = [RideStatusReport(ride_hash=pending.ride_hash, present=False)]
+
+    changed = [
+        await verification.process_ride_status_reports(db_session, user.id, report)
+        for _ in range(2)
+    ]
+
+    assert changed == [1, 0]
+    reported = select(Ride.id).where(Ride.last_reported_present.is_(False))
+    assert (await db_session.scalars(reported)).all() == [pending.id]
+
+
+@pytest.mark.asyncio
 async def test_expired_rides_are_processed_in_portions(db_session, fake_redis, monkeypatch):
     monkeypatch.setattr(verification, "MAX_EXPIRED_RIDES", 2)
     user = await _user(db_session)
@@ -143,6 +186,24 @@ async def test_foreign_fcm_token_is_cleared_without_retry(db_session):
     send.assert_called_once()
     sleep.assert_not_called()
     assert await db_session.scalar(select(User.fcm_token).where(User.id == user.id)) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        messaging.UnregisteredError("gone"),
+        messaging.SenderIdMismatchError("mismatch"),
+        InvalidArgumentError("bad"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rejected_push_keeps_a_token_registered_meanwhile(db_session, error):
+    user = await _user(db_session, fcm_token="new")
+
+    with patch("app.services.fcm_service.messaging.send", side_effect=error):
+        assert await send_push(db_session, "old", "T", {}, user.id) is False
+
+    assert await db_session.scalar(select(User.fcm_token).where(User.id == user.id)) == "new"
 
 
 @pytest.mark.asyncio

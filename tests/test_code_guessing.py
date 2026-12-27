@@ -1,22 +1,29 @@
 """Run-5: guesses of reset and verification codes stay bounded across codes."""
 
+import asyncio
 import hashlib
 import json
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.database import get_db
+from app.main import app
 from app.models.user import User
 from app.services.auth_service import (
     client_network,
+    set_password,
     store_reset_code,
     store_verify_code,
     verify_reset_code,
     verify_verify_code,
 )
+from tests.conftest import _test_engine
 
 _PASSWORD = "securePass1"
 _CODE = "847291"
@@ -71,6 +78,20 @@ async def test_one_stranger_cannot_block_the_owners_reset_code(fake_redis, no_ba
     # Requests past the stranger's own limit did not use up the total.
     total = int(fake_redis._store[f"code_failures:reset:{email}"])
     assert total == settings.CODE_MAX_FAILURES_PER_DAY
+    assert await _status(verify_reset_code(fake_redis, email, _CODE, ip=_IP)) == 200
+
+
+async def test_refused_requests_do_not_use_up_the_codes_attempts(fake_redis, no_backoff):
+    email = "refused@example.com"
+    stranger = "198.51.100.9"
+    fake_redis._store[f"code_failures:reset:{email}:{stranger}"] = str(
+        settings.CODE_MAX_FAILURES_PER_DAY
+    )
+    await store_reset_code(fake_redis, email, _CODE)
+
+    for _ in range(settings.RESET_CODE_MAX_ATTEMPTS + 1):
+        assert await _status(verify_reset_code(fake_redis, email, _WRONG, ip=stranger)) == 429
+
     assert await _status(verify_reset_code(fake_redis, email, _CODE, ip=_IP)) == 200
 
 
@@ -171,6 +192,54 @@ async def test_client_without_reset_id_uses_the_latest_code(mock_send, app_clien
     _, code = await _request_reset(app_client, mock_send, email)
 
     assert (await _reset(app_client, email, code, None)).status_code == 200
+
+
+@patch("app.routers.auth.send_password_reset_code", new_callable=AsyncMock)
+async def test_a_stale_code_does_not_delete_a_newer_one(mock_send, app_client):
+    email = "stale@example.com"
+    await _register(app_client, email)
+    first_id, first = await _request_reset(app_client, mock_send, email)
+    stale_id, stale = await _request_reset(app_client, mock_send, email)
+    assert (await _reset(app_client, email, first, first_id)).status_code == 200
+    _, newest = await _request_reset(app_client, mock_send, email)
+
+    assert (await _reset(app_client, email, stale, stale_id)).status_code == 401
+
+    assert (await _reset(app_client, email, newest, None)).status_code == 200
+
+
+async def test_reset_waiting_for_another_password_change_is_refused(app_client, fake_redis):
+    """The code was live when the request came, but not once the other change committed."""
+    # Real connections: the race is between two transactions.
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def own_session():
+        async with maker() as s:
+            yield s
+
+    email = f"two-resets-{uuid4()}@example.com"
+    async with maker() as s:
+        s.add(User(email=email, password_hash="old"))
+        await s.commit()
+    reset_id = await store_reset_code(fake_redis, email, _CODE)
+    app.dependency_overrides[get_db] = own_session
+    try:
+        async with maker() as s:
+            user = (await s.execute(select(User).where(User.email == email))).scalar_one()
+            await set_password(s, user, "first-reset")
+            await s.flush()
+            second = asyncio.create_task(_reset(app_client, email, _CODE, reset_id))
+            await asyncio.sleep(0.5)
+            assert not second.done()  # waits for the row lock
+            await s.commit()
+        assert (await second).status_code == 401
+        async with maker() as s:
+            stored = await s.scalar(select(User.password_hash).where(User.email == email))
+        assert stored == "first-reset"
+    finally:
+        async with maker() as s:
+            await s.execute(delete(User).where(User.email == email))
+            await s.commit()
 
 
 async def test_verification_guesses_are_shared_by_tagged_accounts(fake_redis, no_backoff):
