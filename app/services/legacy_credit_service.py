@@ -155,7 +155,10 @@ async def try_restore_legacy_credits(
 
     if amount > 0:
         balance_row = await db.execute(
-            select(CreditBalance).where(CreditBalance.user_id == user_id).with_for_update()
+            select(CreditBalance)
+            .where(CreditBalance.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         credit_balance = balance_row.scalar_one_or_none()
         if credit_balance is None:
