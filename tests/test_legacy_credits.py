@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import pytest
+from asyncpg.exceptions import InternalClientError
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -234,9 +235,18 @@ async def test_failed_recording_keeps_the_no_match_response(app_client, db_sessi
     assert "+12025550105" not in caplog.text
 
 
-async def test_failed_rollback_keeps_the_no_match_response(app_client, db_session):
+@pytest.mark.parametrize(
+    "lost",
+    [
+        InterfaceError("ROLLBACK", None, Exception("connection is closed")),
+        # asyncpg raises this when the connection is lost while a query is being sent.
+        # SQLAlchemy does not wrap it.
+        InternalClientError("another operation is in progress"),
+    ],
+    ids=["wrapped", "raw"],
+)
+async def test_failed_rollback_keeps_the_no_match_response(app_client, db_session, lost):
     reg = await _register(app_client, "attempt6@example.com")
-    lost = InterfaceError("ROLLBACK", None, Exception("connection is closed"))
     with (
         patch("app.services.legacy_credit_service.insert", side_effect=lost),
         patch.object(db_session, "rollback", AsyncMock(side_effect=lost)),

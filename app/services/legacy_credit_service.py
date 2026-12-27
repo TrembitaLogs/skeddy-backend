@@ -9,7 +9,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.credit_balance import CreditBalance
@@ -118,8 +118,8 @@ async def _record_no_match(
             )
         )
         await db.commit()
-    except (SQLAlchemyError, OSError) as e:
-        with contextlib.suppress(SQLAlchemyError, OSError):  # the connection may be lost
+    except Exception as e:  # broad: best-effort — asyncpg has errors SQLAlchemy does not wrap
+        with contextlib.suppress(Exception):  # the connection may be lost
             await db.rollback()
         # Type only: the exception text holds the phone and license
         logger.error(
