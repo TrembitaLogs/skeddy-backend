@@ -38,6 +38,78 @@ log() {
     echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] BACKUP: $1"
 }
 
+s3() {
+    if [ -n "${BACKUP_S3_ENDPOINT}" ]; then
+        aws --endpoint-url "${BACKUP_S3_ENDPOINT}" "$@"
+    else
+        aws "$@"
+    fi
+}
+
+# Prints "name size" for each dump in S3. Fails if S3 does not answer.
+list_remote() {
+    LISTING=$(s3 s3api list-objects-v2 --bucket "${BACKUP_S3_BUCKET}" \
+        --prefix "${BACKUP_S3_PREFIX}/skeddy_backup_" \
+        --query 'Contents[].[Key,Size]' --output text) || return 1
+    printf '%s\n' "${LISTING}" | sed 's#^.*/##' | tr '\t' ' '
+}
+
+dump_date() {
+    echo "$1" | sed -n 's/^skeddy_backup_\([0-9]\{8\}\)_.*/\1/p'
+}
+
+# Prints the local dumps within the retention period that S3 lacks or holds
+# with another size.
+missing_in_s3() {
+    REMOTE=$(list_remote) || return 1
+    for f in "${BACKUP_DIR}"/skeddy_backup_*.dump; do
+        [ -f "$f" ] || continue
+        NAME=$(basename "$f")
+        FILE_DATE=$(dump_date "${NAME}")
+        [ -n "${FILE_DATE}" ] && [ "${FILE_DATE}" -ge "${CUTOFF_DATE}" ] || continue
+        printf '%s\n' "${REMOTE}" | grep -qxF "${NAME} $(stat -c %s "$f")" || echo "${NAME}"
+    done
+}
+
+# Uploads what S3 lacks, also from earlier runs, and checks that it is there.
+# Old remote dumps are deleted only after that.
+sync_to_s3() {
+    if ! command -v aws >/dev/null 2>&1; then
+        log "WARNING: S3 upload failed: aws CLI is not available"
+        return 1
+    fi
+    CUTOFF_DATE=$(date -u -d "@$(($(date +%s) - BACKUP_RETENTION_DAYS * 86400))" +"%Y%m%d")
+
+    if ! MISSING=$(missing_in_s3); then
+        log "WARNING: S3 upload failed: cannot list the bucket"
+        return 1
+    fi
+    for NAME in ${MISSING}; do
+        log "Uploading to S3: ${NAME}"
+        if ! s3 s3 cp --only-show-errors "${BACKUP_DIR}/${NAME}" \
+            "s3://${BACKUP_S3_BUCKET}/${BACKUP_S3_PREFIX}/${NAME}"; then
+            log "WARNING: S3 upload failed: ${NAME}"
+            return 1
+        fi
+    done
+    if [ -n "${MISSING}" ]; then
+        if ! MISSING=$(missing_in_s3) || [ -n "${MISSING}" ]; then
+            log "WARNING: S3 upload failed: not found in the bucket after the upload: ${MISSING}"
+            return 1
+        fi
+    fi
+    log "S3 has all local backups"
+
+    list_remote | while read -r NAME _; do
+        FILE_DATE=$(dump_date "${NAME}")
+        if [ -n "${FILE_DATE}" ] && [ "${FILE_DATE}" -lt "${CUTOFF_DATE}" ]; then
+            log "Deleting old remote backup: ${NAME}"
+            s3 s3 rm --only-show-errors \
+                "s3://${BACKUP_S3_BUCKET}/${BACKUP_S3_PREFIX}/${NAME}" || true
+        fi
+    done
+}
+
 mkdir -p "${BACKUP_DIR}" "${CONTROL_DIR}"
 # The app (uid 999) writes the trigger/config files; keep backup dumps root-owned.
 chown 999:999 "${CONTROL_DIR}" 2>/dev/null || true
@@ -87,6 +159,11 @@ if [ "${TRIGGERED}" = "false" ]; then
             NOW_EPOCH=$(date +%s)
             ELAPSED=$((NOW_EPOCH - LAST_EPOCH))
             if [ "${ELAPSED}" -lt "${INTERVAL_SECONDS}" ]; then
+                # The last dump is good but did not reach S3: try again on each run
+                if grep -q '"error":"S3 ' "${STATUS_FILE}" && sync_to_s3; then
+                    STATUS=$(sed 's/"status":"error"/"status":"ok"/; s/,"error":"[^"]*"//' "${STATUS_FILE}")
+                    printf '%s\n' "${STATUS}" > "${STATUS_FILE}"
+                fi
                 REMAINING=$(( (INTERVAL_SECONDS - ELAPSED) / 60 ))
                 log "Skipping: last backup ${ELAPSED}s ago, next in ~${REMAINING}m (interval=${INTERVAL_HOURS}h)"
                 exit 0
@@ -117,8 +194,17 @@ if pg_dump \
 
     log "Backup completed: file=$(basename "${BACKUP_FILE}") size=${BACKUP_SIZE} bytes duration=${DURATION}s"
 
-    printf '{"status":"ok","timestamp":"%s","file":"%s","size":%s,"duration":%s}\n' \
-        "${TIMESTAMP}" "$(basename "${BACKUP_FILE}")" "${BACKUP_SIZE}" "${DURATION}" > "${STATUS_FILE}"
+    # The local dump is good without S3, so the script does not exit with an error.
+    # A later run finds the error text that starts with "S3 " and tries again.
+    STATUS=ok
+    S3_ERROR=""
+    if [ -n "${BACKUP_S3_BUCKET}" ] && ! sync_to_s3; then
+        STATUS=error
+        S3_ERROR=',"error":"S3 upload failed, this backup is only on the server"'
+    fi
+    printf '{"status":"%s","timestamp":"%s","file":"%s","size":%s,"duration":%s%s}\n' \
+        "${STATUS}" "${TIMESTAMP}" "$(basename "${BACKUP_FILE}")" "${BACKUP_SIZE}" "${DURATION}" \
+        "${S3_ERROR}" > "${STATUS_FILE}"
     chmod 644 "${STATUS_FILE}" 2>/dev/null || true
 else
     EXIT_CODE=$?
@@ -129,44 +215,6 @@ else
         "${TIMESTAMP}" "${EXIT_CODE}" > "${STATUS_FILE}"
     chmod 644 "${STATUS_FILE}" 2>/dev/null || true
     exit 1
-fi
-
-# Optional S3/Spaces upload
-S3_ENDPOINT_FLAG=""
-if [ -n "${BACKUP_S3_ENDPOINT}" ]; then
-    S3_ENDPOINT_FLAG="--endpoint-url ${BACKUP_S3_ENDPOINT}"
-fi
-
-if [ -n "${BACKUP_S3_BUCKET}" ]; then
-    if command -v aws >/dev/null 2>&1; then
-        BACKUP_FILENAME=$(basename "${BACKUP_FILE}")
-        S3_PATH="s3://${BACKUP_S3_BUCKET}/${BACKUP_S3_PREFIX}/${BACKUP_FILENAME}"
-        log "Uploading to S3: ${S3_PATH}"
-        # shellcheck disable=SC2086
-        if aws s3 cp "${BACKUP_FILE}" "${S3_PATH}" ${S3_ENDPOINT_FLAG}; then
-            log "S3 upload completed"
-        else
-            log "WARNING: S3 upload failed (backup is still saved locally)"
-        fi
-
-        # Remote retention: remove old backups from S3
-        log "Applying remote retention: removing backups older than ${BACKUP_RETENTION_DAYS} days from S3"
-        CUTOFF_EPOCH=$(($(date +%s) - BACKUP_RETENTION_DAYS * 86400))
-        CUTOFF_DATE=$(date -u -d "@${CUTOFF_EPOCH}" +"%Y%m%d")
-        # shellcheck disable=SC2086
-        aws s3 ls "s3://${BACKUP_S3_BUCKET}/${BACKUP_S3_PREFIX}/" ${S3_ENDPOINT_FLAG} 2>/dev/null | while read -r line; do
-            REMOTE_FILE=$(echo "${line}" | awk '{print $NF}')
-            # Extract date part from filename: skeddy_backup_YYYYMMDD_HHMMSS.dump
-            FILE_DATE=$(echo "${REMOTE_FILE}" | sed -n 's/skeddy_backup_\([0-9]\{8\}\)_.*/\1/p')
-            if [ -n "${FILE_DATE}" ] && [ "${FILE_DATE}" -lt "${CUTOFF_DATE}" ] 2>/dev/null; then
-                log "Deleting old remote backup: ${REMOTE_FILE}"
-                # shellcheck disable=SC2086
-                aws s3 rm "s3://${BACKUP_S3_BUCKET}/${BACKUP_S3_PREFIX}/${REMOTE_FILE}" ${S3_ENDPOINT_FLAG} || true
-            fi
-        done
-    else
-        log "WARNING: aws CLI not available, skipping S3 upload"
-    fi
 fi
 
 # Apply local retention policy — delete backups older than BACKUP_RETENTION_DAYS
