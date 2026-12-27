@@ -8,6 +8,7 @@ Covers:
 
 import hashlib
 import json
+import uuid
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +16,7 @@ from fastapi import HTTPException
 
 from app.config import settings
 from app.services.auth_service import (
+    _if_same_code,
     delete_reset_code,
     store_reset_code,
     verify_reset_code,
@@ -145,8 +147,9 @@ async def test_delete_reset_code_removes_key(fake_redis):
     """delete_reset_code removes the reset_code key from Redis."""
     email = "delete@example.com"
     await store_reset_code(fake_redis, email, "123456")
+    record = json.loads(await fake_redis.get(f"reset_code:{email}"))
 
-    await delete_reset_code(fake_redis, email)
+    await delete_reset_code(fake_redis, email, record)
 
     assert await fake_redis.get(f"reset_code:{email}") is None
 
@@ -156,25 +159,51 @@ async def test_delete_reset_code_removes_key(fake_redis):
 # ===========================================================================
 
 
-@pytest.fixture
-async def real_redis():
-    from redis.asyncio import Redis
+async def _forget(redis, email: str) -> None:
+    async for key in redis.scan_iter(f"*:{email}*"):
+        await redis.delete(key)
 
-    client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+async def test_handled_code_leaves_a_newer_latest_code(real_redis):
+    """Neither the deletion nor the failure record of code A touches code B."""
+    email = f"newer-{uuid.uuid4().hex}@example.test"
+    key = f"reset_code:{email}"
     try:
-        await client.ping()
-    except Exception:
-        await client.aclose()
-        pytest.skip("real Redis not available")
-    yield client
-    await client.aclose()
+        old_id = await store_reset_code(real_redis, email, "111111")
+        old = await verify_reset_code(real_redis, email, "111111", ip=_IP, reset_id=old_id)
+        new_id = await store_reset_code(real_redis, email, "222222")
+        latest = await real_redis.get(key)
+
+        await _if_same_code(real_redis, "update", {**old, "attempts": 1}, key)
+        await delete_reset_code(real_redis, email, old, old_id)
+
+        assert await real_redis.get(key) == latest
+        assert await real_redis.get(f"{key}:{old_id}") is None
+
+        # The code's own copies do go, with their counters.
+        await delete_reset_code(real_redis, email, json.loads(latest), new_id)
+        assert [k async for k in real_redis.scan_iter(f"{key}*")] == []
+    finally:
+        await _forget(real_redis, email)
+
+
+async def test_failed_guess_keeps_the_code_and_its_ttl(real_redis):
+    email = f"ttl-{uuid.uuid4().hex}@example.test"
+    key = f"reset_code:{email}"
+    try:
+        await store_reset_code(real_redis, email, "111111")
+        with pytest.raises(HTTPException):
+            await verify_reset_code(real_redis, email, "000000", ip=_IP)
+        assert json.loads(await real_redis.get(key))["attempts"] == 1
+        assert 0 < await real_redis.ttl(key) <= settings.RESET_CODE_TTL
+    finally:
+        await _forget(real_redis, email)
 
 
 async def test_parallel_wrong_guesses_cannot_exceed_attempt_cap(real_redis):
     """A burst of parallel guesses gets at most RESET_CODE_MAX_ATTEMPTS comparisons."""
     import asyncio
     import secrets
-    import uuid
     from unittest.mock import patch
 
     email = f"race-{uuid.uuid4().hex}@example.test"
@@ -203,7 +232,7 @@ async def test_parallel_wrong_guesses_cannot_exceed_attempt_cap(real_redis):
         with patch("app.services.auth_service.secrets.compare_digest", counting_compare):
             await asyncio.gather(*(attempt(g) for g in guesses))
     finally:
-        await delete_reset_code(real_redis, email)
+        await _forget(real_redis, email)
 
     assert comparisons <= settings.RESET_CODE_MAX_ATTEMPTS
 
@@ -227,7 +256,6 @@ async def test_failed_guess_does_not_resurrect_invalidated_code(real_redis):
     guess is between reading the code and recording its failure.
     """
     import secrets
-    import uuid
     from unittest.mock import patch
 
     from redis import Redis as SyncRedis
@@ -252,7 +280,7 @@ async def test_failed_guess_does_not_resurrect_invalidated_code(real_redis):
         assert await real_redis.get(key) is None
     finally:
         sync_redis.close()
-        await delete_reset_code(real_redis, email)
+        await _forget(real_redis, email)
 
 
 async def test_guess_during_reissue_does_not_kill_new_code(fake_redis):

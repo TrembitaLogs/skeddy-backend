@@ -18,7 +18,7 @@ from app.config import settings
 from app.models.search_filters import SearchFilters
 from app.services.cluster_service import cluster_gate
 from app.services.config_service.ping import PingConfigs
-from app.services.credit_service import cache_balance
+from app.services.credit_service import drop_cached_balance
 from app.services.fcm_service import send_ride_credit_refunded, send_search_update_required
 from app.services.ping_service.schedule import calculate_dynamic_interval, is_within_schedule
 from app.services.search_service import get_search_status
@@ -32,7 +32,7 @@ async def send_refund_notifications(
     redis: Redis,
     cancelled_rides: list[dict],
 ) -> None:
-    """Update Redis balance cache and send FCM pushes for cancelled rides.
+    """Drop the cached balance and send FCM pushes for cancelled rides.
 
     Called after a successful DB commit that contains refund transactions.
     FCM failures are logged but never propagated.
@@ -40,8 +40,7 @@ async def send_refund_notifications(
     if not cancelled_rides:
         return
 
-    last_balance = cancelled_rides[-1]["new_balance"]
-    await cache_balance(user_id, last_balance, redis)
+    await drop_cached_balance(user_id, redis)
 
     for refund_info in cancelled_rides:
         try:

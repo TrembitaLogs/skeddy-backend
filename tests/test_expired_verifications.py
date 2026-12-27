@@ -86,7 +86,7 @@ async def _create_ride(
 
 
 def _make_fake_redis() -> AsyncMock:
-    """Create an in-memory fake Redis for cache_balance calls."""
+    """Create an in-memory fake Redis for the balance cache."""
     store: dict[str, str] = {}
 
     async def mock_get(key):

@@ -72,7 +72,7 @@ from app.services.auth_service import (
     verify_verify_code,
 )
 from app.services.config_service import get_registration_bonus_credits
-from app.services.credit_service import add_credits, cache_balance, claim_registration_bonus
+from app.services.credit_service import add_credits, claim_registration_bonus, drop_cached_balance
 from app.services.email_service import (
     send_email_change_code,
     send_password_reset_code,
@@ -390,9 +390,8 @@ async def verify_email(
         await db.commit()
         logger.info("Email verified for user %s", current_user.id)
 
-        # Update Redis cache after successful commit
         if new_balance is not None:
-            await cache_balance(current_user.id, new_balance, redis)
+            await drop_cached_balance(current_user.id, redis)
 
     # Delete used code from Redis
     await delete_verify_code(redis, str(current_user.id))
@@ -679,8 +678,9 @@ async def reset_password(
         redis, body.email, body.code, ip=_client_ip(request), reset_id=body.reset_id
     )
 
-    # Find user by email
-    result = await db.execute(select(User).where(User.email == body.email))
+    # Locked before the check below and until commit: of two resets with different
+    # live codes, the second must see the password change of the first.
+    result = await db.execute(select(User).where(User.email == body.email).with_for_update())
     user = result.scalar_one_or_none()
     # Several codes can be live at once: a password change ends the older ones.
     stale = (
@@ -690,7 +690,7 @@ async def reset_password(
     )
     if user is None or stale:
         # Code was valid but user doesn't exist (edge case: deleted between request-reset and reset)
-        await delete_reset_code(redis, body.email, body.reset_id)
+        await delete_reset_code(redis, body.email, record, body.reset_id)
         raise HTTPException(status_code=401, detail="INVALID_RESET_CODE")
 
     # Ends refresh tokens and the Search device token: re-login everywhere.
@@ -698,7 +698,7 @@ async def reset_password(
     await db.commit()
 
     # Delete used reset code from Redis
-    await delete_reset_code(redis, body.email, body.reset_id)
+    await delete_reset_code(redis, body.email, record, body.reset_id)
 
     # The user proved ownership of the email: lift any failed-login lockout.
     await clear_login_attempts(redis, body.email, _client_ip(request))

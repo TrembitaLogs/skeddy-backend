@@ -7,14 +7,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from google.auth.exceptions import GoogleAuthError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
 from app.models.user import User
-from app.services.credit_service import charge_credits
+from app.services.credit_service import charge_credits, get_balance
 from app.services.google_play_service import GooglePlayService
 from app.tasks import purchase_refunds
 from app.tasks.purchase_recovery import recover_order
@@ -22,8 +22,13 @@ from app.tasks.purchase_refunds import apply_refund, sync_refunds
 
 
 async def _purchase(
-    db: AsyncSession, *, balance: int, status: str = PurchaseStatus.VERIFIED.value
+    db: AsyncSession,
+    *,
+    balance: int,
+    status: str = PurchaseStatus.VERIFIED.value,
+    credited: int | None = 25,
 ) -> PurchaseOrder:
+    """An order, and its PURCHASE transaction of `credited` credits unless None."""
     user = User(email=f"refund-{uuid.uuid4().hex[:8]}@example.com", password_hash="x")
     db.add(user)
     await db.flush()
@@ -35,6 +40,17 @@ async def _purchase(
         status=status,
     )
     db.add_all([CreditBalance(user_id=user.id, balance=balance), order])
+    if credited is not None:
+        await db.flush()
+        db.add(
+            CreditTransaction(
+                user_id=user.id,
+                type=TransactionType.PURCHASE,
+                amount=credited,
+                balance_after=credited,
+                reference_id=order.id,
+            )
+        )
     await db.commit()
     return order
 
@@ -56,11 +72,14 @@ async def test_refund_of_spent_credits_leaves_a_debt(db_session, fake_redis):
     assert await _status(db_session, order.id) == PurchaseStatus.REFUNDED.value
     tx = (
         await db_session.execute(
-            select(CreditTransaction).where(CreditTransaction.reference_id == order.id)
+            select(CreditTransaction).where(
+                CreditTransaction.reference_id == order.id,
+                CreditTransaction.type == TransactionType.PURCHASE_REFUND,
+            )
         )
     ).scalar_one()
     assert (tx.type, tx.amount, tx.balance_after) == (TransactionType.PURCHASE_REFUND, -25, -20)
-    assert fake_redis._store[f"user_balance:{order.user_id}"] == "-20"
+    assert await get_balance(order.user_id, db_session, fake_redis) == -20
 
 
 async def test_refund_is_applied_once(db_session, fake_redis):
@@ -74,7 +93,7 @@ async def test_refund_is_applied_once(db_session, fake_redis):
 
 @pytest.mark.parametrize("status", ["PENDING", "CONSUMED", "FAILED"])
 async def test_order_without_credits_is_only_closed(db_session, fake_redis, status):
-    order = await _purchase(db_session, balance=10, status=status)
+    order = await _purchase(db_session, balance=10, status=status, credited=None)
 
     assert await apply_refund(order.id, db_session, fake_redis) is False
     # Recovery of the same order gives nothing afterwards.
@@ -84,9 +103,25 @@ async def test_order_without_credits_is_only_closed(db_session, fake_redis, stat
     assert await _balance(db_session, order.user_id) == 10
 
 
+async def test_credited_order_that_is_still_consumed_is_deducted(db_session, fake_redis):
+    """The transaction decides, not the status, and gives the amount."""
+    order = await _purchase(
+        db_session, balance=40, status=PurchaseStatus.CONSUMED.value, credited=30
+    )
+
+    assert await apply_refund(order.id, db_session, fake_redis) is True
+    assert await recover_order(order.id, db_session, fake_redis) is False
+
+    assert await _status(db_session, order.id) == PurchaseStatus.REFUNDED.value
+    assert await _balance(db_session, order.user_id) == 10
+
+
 async def test_order_of_a_deleted_account_is_only_closed(db_session, fake_redis):
     order = await _purchase(db_session, balance=10)
-    order.user_id = None
+    user_id, order.user_id = order.user_id, None
+    await db_session.execute(
+        update(CreditTransaction).where(CreditTransaction.user_id == user_id).values(user_id=None)
+    )
     await db_session.commit()
 
     assert await apply_refund(order.id, db_session, fake_redis) is False
@@ -124,7 +159,9 @@ async def test_refund_racing_recovery_never_leaves_the_credits(fake_redis):
     results = []
     for i in range(10):
         async with maker() as db:
-            order = await _purchase(db, balance=0, status=PurchaseStatus.CONSUMED.value)
+            order = await _purchase(
+                db, balance=0, status=PurchaseStatus.CONSUMED.value, credited=None
+            )
 
         async def recover(order_id=order.id, delay=(i % 5) * 0.002):
             await asyncio.sleep(delay)

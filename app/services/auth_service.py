@@ -163,6 +163,30 @@ _CODE_FAILURES_PREFIX = "code_failures:"
 _CODE_FAILURES_WINDOW = 86400
 
 
+# Deletes KEYS, or replaces KEYS[1], only while KEYS[1] still holds the record in
+# ARGV[1]: a new code stored under the same key since it was read must survive.
+_IF_SAME_CODE_LUA = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local current, record = cjson.decode(raw), cjson.decode(ARGV[1])
+if current.code_hash ~= record.code_hash or current.issued_us ~= record.issued_us then
+    return 0
+end
+if ARGV[2] == 'delete' then
+    redis.call('DEL', unpack(KEYS))
+else
+    redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+end
+return 1
+"""
+
+
+async def _if_same_code(redis: Redis, action: str, record: dict, *keys: str) -> None:
+    await redis.eval(  # type: ignore[misc]
+        _IF_SAME_CODE_LUA, len(keys), *keys, json.dumps(record), action
+    )
+
+
 def _attempts_key(code_key: str) -> str:
     """Atomic attempt counter for a reset/verify code key (``{code_key}:attempts``)."""
     return f"{code_key}:attempts"
@@ -466,7 +490,7 @@ async def _verify_code(
     data: dict = json.loads(raw)
 
     if data["attempts"] >= max_attempts:
-        await redis.delete(key)
+        await _if_same_code(redis, "delete", data, key)
         raise HTTPException(status_code=401, detail=error_detail)
 
     # Exponential backoff: enforce progressive delay between failed attempts
@@ -476,21 +500,10 @@ async def _verify_code(
         if time.time() - last_failed < backoff_seconds:
             raise HTTPException(status_code=429, detail="TOO_MANY_ATTEMPTS")
 
-    # Reserve this attempt atomically before comparing, so parallel guesses
-    # cannot all read the same stale counter and exceed ``max_attempts``.
-    attempts_key = _attempts_key(key)
-    attempt = await redis.incr(attempts_key)
-    if attempt == 1:
-        ttl = await redis.ttl(key)
-        await redis.expire(attempts_key, ttl if ttl > 0 else 1)
-    if attempt > max_attempts:
-        # Keep the counter (it expires with the code) so the code stays
-        # locked even if a parallel request writes it back.
-        await redis.delete(key)
-        raise HTTPException(status_code=401, detail=error_detail)
-
-    # Reserved before comparing, for the same reason as the counter above. The
-    # client's own counter goes first: once spent, it must not use up the total.
+    # Both counters are reserved before comparing, so parallel guesses cannot all
+    # read the same stale value and exceed a limit. The daily ones go first: a
+    # request they refuse must not use up an attempt of the code. The client's own
+    # counter precedes the total: once spent, it must not use up the total.
     total_key = f"{_CODE_FAILURES_PREFIX}{failures_key(data)}"
     client_key = f"{total_key}:{client_network(ip)}"
     for daily_key, limit in (
@@ -502,14 +515,25 @@ async def _verify_code(
         if failures > limit:
             raise HTTPException(status_code=429, detail="TOO_MANY_ATTEMPTS")
 
+    attempts_key = _attempts_key(key)
+    attempt = await redis.incr(attempts_key)
+    if attempt == 1:
+        ttl = await redis.ttl(key)
+        await redis.expire(attempts_key, ttl if ttl > 0 else 1)
+    if attempt > max_attempts:
+        # Keep the counter (it expires with the code) so the code stays
+        # locked even if a parallel request writes it back.
+        await _if_same_code(redis, "delete", data, key)
+        raise HTTPException(status_code=401, detail=error_detail)
+
     code_hash = hashlib.sha256(code.encode()).hexdigest()
 
     if not secrets.compare_digest(code_hash, data["code_hash"]):
         # max(): codes stored before the counter existed keep their recorded failures.
         data["attempts"] = max(attempt, data["attempts"] + 1)
         data["last_failed_at"] = time.time()
-        # XX: never recreate a code that was invalidated or expired meanwhile.
-        await redis.set(key, json.dumps(data), xx=True, keepttl=True)
+        # Never recreates a code that was invalidated, expired or replaced meanwhile.
+        await _if_same_code(redis, "update", data, key)
         raise HTTPException(status_code=401, detail=error_detail)
 
     # The caller proved access to the mailbox.
@@ -532,10 +556,12 @@ async def verify_reset_code(
     )
 
 
-async def delete_reset_code(redis: Redis, email: str, reset_id: str | None = None) -> None:
-    """Delete a reset code and the latest-request copy after a successful reset."""
-    keys = {_reset_key(email, None), _reset_key(email, reset_id)}
-    await redis.delete(*keys, *map(_attempts_key, keys))
+async def delete_reset_code(
+    redis: Redis, email: str, record: dict, reset_id: str | None = None
+) -> None:
+    """Delete a handled reset code, and the latest-request copy if it is the same code."""
+    for key in {_reset_key(email, None), _reset_key(email, reset_id)}:
+        await _if_same_code(redis, "delete", record, key, _attempts_key(key))
 
 
 async def store_verify_code(
