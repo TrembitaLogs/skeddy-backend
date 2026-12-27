@@ -88,7 +88,7 @@ async def ping(
     cancelled_rides = await process_expired_verifications(db, device.user_id, redis)
     await db.commit()
 
-    # Update Redis balance cache and send FCM pushes after successful commit.
+    # Drop the cached balance and send FCM pushes after successful commit.
     await send_refund_notifications(db, device.user_id, redis, cancelled_rides)
 
     # Load filters — needed in ALL response paths per API contract.
