@@ -139,6 +139,11 @@ class Settings(BaseSettings):
         ""  # comma-separated IPs, e.g. "10.0.0.1,192.168.1.0/24"; empty = no restriction
     )
 
+    # Client documentation on /docs: own login, separate from the admin panel
+    DOCS_USERNAME: str = "docs"
+    DOCS_PASSWORD: str = ""  # bcrypt hash; empty = /docs returns 404
+    DOCS_DIR: str = "/app/secrets/api-docs"  # private HTML files, not in this repository
+
     # Backup
     BACKUP_DIR: str = "/backups"
 
