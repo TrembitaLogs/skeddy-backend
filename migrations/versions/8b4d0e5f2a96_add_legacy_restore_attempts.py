@@ -1,7 +1,7 @@
 """add legacy_restore_attempts table
 
 Revision ID: 8b4d0e5f2a96
-Revises: 5e1a7b2c9d63
+Revises: 7a3c9d4e1f85
 Create Date: 2026-12-25 18:00:00.000000
 
 """
@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "8b4d0e5f2a96"
-down_revision: str = "5e1a7b2c9d63"
+down_revision: str = "7a3c9d4e1f85"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

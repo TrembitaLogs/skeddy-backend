@@ -577,13 +577,10 @@ async def restore_legacy_credits(
         raise HTTPException(status_code=409, detail="ALREADY_RESTORED")
 
     if result.status == RestoreStatus.RATE_LIMITED:
-        response.headers["Retry-After"] = str(result.retry_after_seconds)
         raise HTTPException(
             status_code=429,
-            detail={
-                "error": "RATE_LIMIT_EXCEEDED",
-                "retry_after_seconds": result.retry_after_seconds,
-            },
+            detail="RATE_LIMIT_EXCEEDED",
+            headers={"Retry-After": str(result.retry_after_seconds)},
         )
 
     if result.status == RestoreStatus.NO_MATCH:

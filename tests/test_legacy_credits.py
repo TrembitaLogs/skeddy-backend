@@ -287,6 +287,8 @@ async def test_rate_limit_blocks_after_3_attempts(app_client, db_session, fake_r
     resp = await app_client.post(RESTORE_URL, json=_restore_body(), headers=headers)
 
     assert resp.status_code == 429
+    assert resp.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+    assert int(resp.headers["Retry-After"]) > 0
 
 
 # --- 7. GET /auth/me reflects legacy_credits_restored ---
