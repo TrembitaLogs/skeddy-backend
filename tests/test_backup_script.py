@@ -12,10 +12,14 @@ pytestmark = pytest.mark.skipif(
     reason="the script needs date -d of Linux",
 )
 
+# FAKE_DUMP=killed: the whole script dies in the middle of the dump
 PG_DUMP = """#!/bin/sh
-for a in "$@"; do case "$a" in --file=*) echo dump > "${a#--file=}" ;; esac; done
+for a in "$@"; do case "$a" in --file=*) FILE="${a#--file=}" ;; esac; done
+[ "$FAKE_DUMP" = killed ] && { echo du > "$FILE"; kill -9 $PPID; exit 1; }
+echo dump > "$FILE"
 """
-# FAKE_S3: "down" = every call fails, "loses" = an upload succeeds but nothing is stored
+# FAKE_S3: "down" = every call fails, "loses" = an upload succeeds but nothing is stored,
+# a file name = only the upload of this file fails
 AWS = """#!/bin/sh
 [ "$FAKE_S3" = down ] && { echo "Too Many Requests" >&2; exit 1; }
 [ "$1" = --endpoint-url ] && shift 2
@@ -24,7 +28,9 @@ case "$1 $2" in
     for f in "$BUCKET"/*; do
       [ -f "$f" ] && printf 'backups/%s\\t%s\\n' "$(basename "$f")" "$(stat -c %s "$f")"
     done; exit 0 ;;
-  "s3 cp") [ "$FAKE_S3" = loses ] || cp "$4" "$BUCKET/" ;;
+  "s3 cp")
+    [ "$FAKE_S3" = "$(basename "$4")" ] && exit 1
+    [ "$FAKE_S3" = loses ] || cp "$4" "$BUCKET/" ;;
   "s3 rm") rm "$BUCKET/$(basename "$4")" ;;
   *) exit 2 ;;
 esac
@@ -42,7 +48,7 @@ class Backup:
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o700)
 
-    def run(self, s3="up", **env):
+    def run(self, s3="up", code=0, **env):
         done = subprocess.run(
             ["sh", "scripts/backup-postgres.sh"],
             env={
@@ -59,7 +65,7 @@ class Backup:
             text=True,
             timeout=30,
         )
-        assert done.returncode == 0, done.stderr
+        assert done.returncode == code, done.stderr
         return done.stdout
 
     def status(self):
@@ -112,6 +118,36 @@ def test_missing_and_incomplete_copies_are_uploaded_again(backup):
     backup.run()
     assert {lost, cut} < backup.remote()
     assert (backup.bucket / cut).read_text() == "dump\n"
+
+
+def test_interrupted_dump_is_never_uploaded(backup):
+    backup.run(code=-9, FAKE_DUMP="killed")
+    assert backup.local() == set()
+    parts = [f for f in backup.dir.iterdir() if f.is_file()]
+    assert len(parts) == 1
+    day_ago = datetime.now(UTC).timestamp() - 2 * 86400
+    stale = backup.dir / "skeddy_backup_20260101_010000.dump.tmp"
+    parts[0].rename(stale)
+    os.utime(stale, (day_ago, day_ago))
+
+    backup.run()
+    assert backup.remote() == backup.local() == {backup.status()["file"]}
+    assert not stale.exists()
+
+
+def test_one_bad_file_does_not_block_the_others(backup):
+    bad, good = backup.add(backup.dir, 3), backup.add(backup.dir, 2)
+    assert f"not in the bucket after the upload: {bad}" in backup.run(bad)
+    assert backup.remote() == {good, backup.status()["file"]}
+    assert backup.status()["status"] == "error"
+
+
+def test_lost_dump_does_not_become_ok(backup):
+    backup.run("down")
+    failed = backup.status()
+    (backup.dir / failed["file"]).unlink()
+    backup.run()
+    assert backup.status() == failed
 
 
 def test_old_remote_copies_go_only_after_a_good_upload(backup):

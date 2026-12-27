@@ -72,7 +72,8 @@ missing_in_s3() {
 }
 
 # Uploads what S3 lacks, also from earlier runs, and checks that it is there.
-# Old remote dumps are deleted only after that.
+# Fails if S3 does not hold the dump given as "name size", even if the local copy
+# is gone. Old remote dumps are deleted only after all checks.
 sync_to_s3() {
     if ! command -v aws >/dev/null 2>&1; then
         log "WARNING: S3 upload failed: aws CLI is not available"
@@ -84,19 +85,20 @@ sync_to_s3() {
         log "WARNING: S3 upload failed: cannot list the bucket"
         return 1
     fi
+    # One bad file must not keep the others out of S3
     for NAME in ${MISSING}; do
         log "Uploading to S3: ${NAME}"
-        if ! s3 s3 cp --only-show-errors "${BACKUP_DIR}/${NAME}" \
-            "s3://${BACKUP_S3_BUCKET}/${BACKUP_S3_PREFIX}/${NAME}"; then
+        s3 s3 cp --only-show-errors "${BACKUP_DIR}/${NAME}" \
+            "s3://${BACKUP_S3_BUCKET}/${BACKUP_S3_PREFIX}/${NAME}" ||
             log "WARNING: S3 upload failed: ${NAME}"
-            return 1
-        fi
     done
-    if [ -n "${MISSING}" ]; then
-        if ! MISSING=$(missing_in_s3) || [ -n "${MISSING}" ]; then
-            log "WARNING: S3 upload failed: not found in the bucket after the upload: ${MISSING}"
-            return 1
-        fi
+    if ! MISSING=$(missing_in_s3) || [ -n "${MISSING}" ]; then
+        log "WARNING: S3 upload failed: not in the bucket after the upload: $(echo "${MISSING}" | tr '\n' ' ')"
+        return 1
+    fi
+    if ! list_remote | grep -qxF "$1"; then
+        log "WARNING: S3 upload failed: the last backup is not in the bucket: $1"
+        return 1
     fi
     log "S3 has all local backups"
 
@@ -160,7 +162,8 @@ if [ "${TRIGGERED}" = "false" ]; then
             ELAPSED=$((NOW_EPOCH - LAST_EPOCH))
             if [ "${ELAPSED}" -lt "${INTERVAL_SECONDS}" ]; then
                 # The last dump is good but did not reach S3: try again on each run
-                if grep -q '"error":"S3 ' "${STATUS_FILE}" && sync_to_s3; then
+                LAST_DUMP=$(sed -n 's/.*"file":"\([^"]*\)","size":\([0-9]*\),.*"error":"S3 .*/\1 \2/p' "${STATUS_FILE}")
+                if [ -n "${LAST_DUMP}" ] && sync_to_s3 "${LAST_DUMP}"; then
                     STATUS=$(sed 's/"status":"error"/"status":"ok"/; s/,"error":"[^"]*"//' "${STATUS_FILE}")
                     printf '%s\n' "${STATUS}" > "${STATUS_FILE}"
                 fi
@@ -179,14 +182,16 @@ BACKUP_FILE="${BACKUP_DIR}/skeddy_backup_${TIMESTAMP}.dump"
 log "Starting PostgreSQL backup..."
 START_TIME=$(date +%s)
 
-# Run pg_dump with custom format (compressed, supports selective restore)
+# Run pg_dump with custom format (compressed, supports selective restore).
+# The dump gets its name only when it is complete: another run, or a run after an
+# interrupted one, must not upload a part of it.
 if pg_dump \
     --host="${POSTGRES_HOST}" \
     --port="${POSTGRES_PORT}" \
     --username="${POSTGRES_USER}" \
     --dbname="${POSTGRES_DB}" \
     --format=custom \
-    --file="${BACKUP_FILE}"; then
+    --file="${BACKUP_FILE}.tmp" && mv "${BACKUP_FILE}.tmp" "${BACKUP_FILE}"; then
 
     END_TIME=$(date +%s)
     DURATION=$((END_TIME - START_TIME))
@@ -198,9 +203,9 @@ if pg_dump \
     # A later run finds the error text that starts with "S3 " and tries again.
     STATUS=ok
     S3_ERROR=""
-    if [ -n "${BACKUP_S3_BUCKET}" ] && ! sync_to_s3; then
+    if [ -n "${BACKUP_S3_BUCKET}" ] && ! sync_to_s3 "$(basename "${BACKUP_FILE}") ${BACKUP_SIZE}"; then
         STATUS=error
-        S3_ERROR=',"error":"S3 upload failed, this backup is only on the server"'
+        S3_ERROR=',"error":"S3 upload failed, some backups are only on the server"'
     fi
     printf '{"status":"%s","timestamp":"%s","file":"%s","size":%s,"duration":%s%s}\n' \
         "${STATUS}" "${TIMESTAMP}" "$(basename "${BACKUP_FILE}")" "${BACKUP_SIZE}" "${DURATION}" \
@@ -209,7 +214,7 @@ if pg_dump \
 else
     EXIT_CODE=$?
     # Clean up partial backup file
-    rm -f "${BACKUP_FILE}"
+    rm -f "${BACKUP_FILE}.tmp"
     log "ERROR: pg_dump failed with exit code ${EXIT_CODE}"
     printf '{"status":"error","timestamp":"%s","error":"pg_dump failed with exit code %s"}\n' \
         "${TIMESTAMP}" "${EXIT_CODE}" > "${STATUS_FILE}"
@@ -225,6 +230,8 @@ for f in $(find "${BACKUP_DIR}" -name "skeddy_backup_*.dump" -type f -mtime +"${
     DELETED_COUNT=$((DELETED_COUNT + 1))
     log "Deleted old backup: $(basename "$f")"
 done
+# Parts of dumps that were interrupted
+find "${BACKUP_DIR}" -name "skeddy_backup_*.dump.tmp" -type f -mmin +1440 -exec rm -f {} +
 REMAINING=$(find "${BACKUP_DIR}" -name "skeddy_backup_*.dump" -type f | wc -l)
 log "Retention: deleted=${DELETED_COUNT} remaining=${REMAINING}"
 
