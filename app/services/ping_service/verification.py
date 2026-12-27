@@ -4,11 +4,12 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.models.ride import Ride, VerificationStatus
@@ -24,7 +25,6 @@ SAFETY_MULTIPLIER = settings.SAFETY_MULTIPLIER
 # take the rest. 100 is also the most statuses that one ping can report.
 MAX_VERIFY_RIDES = 100
 MAX_EXPIRED_RIDES = 200
-MAX_REPORTED_RIDES = 500
 
 
 async def process_ride_status_reports(
@@ -34,7 +34,7 @@ async def process_ride_status_reports(
 ) -> int:
     """Process ride verification status reports from Search App.
 
-    For each report, finds the matching ride (by ride_hash + user_id)
+    For each report, finds the matching PENDING rides (by ride_hash + user_id)
     and updates:
     - last_reported_present: set to the reported value (true/false)
     - disappeared_at: recorded on first present=false (never overwritten)
@@ -47,7 +47,7 @@ async def process_ride_status_reports(
         ride_statuses: List of RideStatusReport from ping request.
 
     Returns:
-        Number of rides updated.
+        Number of rides whose reported status changed.
     """
     if not ride_statuses:
         return 0
@@ -55,34 +55,36 @@ async def process_ride_status_reports(
     # Build hash -> present map (last value wins if duplicates)
     report_map: dict[str, bool] = {r.ride_hash: r.present for r in ride_statuses}
 
-    # Bulk fetch matching rides in one query (uses idx_rides_ride_hash)
-    result = await db.execute(
-        select(Ride)
+    present = Ride.ride_hash.in_([h for h, seen in report_map.items() if seen])
+    # Hashes can repeat across rides, so any number of rows can match: update them
+    # in the database. Decided rides and repeated reports are skipped.
+    # Locked in id order, like the other writers of rides, to avoid deadlocks.
+    locked = aliased(Ride)
+    matching = (
+        select(locked.id)
         .where(
-            Ride.user_id == user_id,
-            Ride.ride_hash.in_(list(report_map.keys())),
+            locked.user_id == user_id,
+            locked.verification_status == VerificationStatus.PENDING,
+            locked.ride_hash.in_(list(report_map)),
         )
-        .order_by(Ride.created_at.desc())
-        .limit(MAX_REPORTED_RIDES)
+        .order_by(locked.id)
+        .with_for_update()
     )
-    rides = result.scalars().all()
-
-    if not rides:
-        return 0
-
-    now = datetime.now(UTC)
-    updated = 0
-
-    for ride in rides:
-        present = report_map[ride.ride_hash]
-        ride.last_reported_present = present
-
-        if not present and ride.disappeared_at is None:
-            ride.disappeared_at = now
-
-        updated += 1
-
-    return updated
+    result = cast(
+        CursorResult[tuple[()]],
+        await db.execute(
+            sa_update(Ride)
+            .where(Ride.id.in_(matching), Ride.last_reported_present.is_distinct_from(present))
+            .values(
+                last_reported_present=present,
+                disappeared_at=case(
+                    (present, Ride.disappeared_at),
+                    else_=func.coalesce(Ride.disappeared_at, datetime.now(UTC)),
+                ),
+            )
+        ),
+    )
+    return result.rowcount
 
 
 async def process_expired_verifications(
@@ -252,7 +254,7 @@ async def build_verify_rides(
     """Build throttled list of ride hashes for Search App to verify.
 
     Selects PENDING rides whose verification_deadline has not yet passed,
-    then applies per-ride throttle logic based on check_interval_minutes:
+    applying per-ride throttle logic based on check_interval_minutes:
 
     - interval > 0: include ride if never checked before OR enough time
       has elapsed since last_verification_requested_at.
@@ -275,50 +277,34 @@ async def build_verify_rides(
     """
     now = datetime.now(UTC)
 
-    # Fetch PENDING rides whose deadline is still in the future.
-    # The rides that waited longest since the last check come first, so the row
-    # limit never hides one that is due.
-    due_first = (
-        [Ride.verification_deadline]
-        if check_interval_minutes == 0
-        else [Ride.last_verification_requested_at.nulls_first(), Ride.verification_deadline]
-    )
+    if check_interval_minutes == 0:
+        # Special case: check only when close to the deadline.
+        cycle_duration_s = _get_cycle_duration_seconds(cycle_duration_ms, last_interval_sent)
+        threshold = timedelta(seconds=cycle_duration_s * SAFETY_MULTIPLIER)
+        due = Ride.verification_deadline - now <= threshold
+    else:
+        due = or_(
+            Ride.last_verification_requested_at.is_(None),
+            Ride.last_verification_requested_at <= now - timedelta(minutes=check_interval_minutes),
+        )
+
+    # Only due rides count towards the row limit, and those that waited longest
+    # since the last check come first: the limit never hides a ride for good.
     result = await db.execute(
         select(Ride)
         .where(
             Ride.user_id == user_id,
             Ride.verification_status == VerificationStatus.PENDING,
             Ride.verification_deadline > now,
+            due,
         )
-        .order_by(*due_first)
+        .order_by(
+            Ride.last_verification_requested_at.nulls_first(),
+            Ride.verification_deadline,
+        )
         .limit(MAX_VERIFY_RIDES)
     )
-    pending_rides = result.scalars().all()
-
-    if not pending_rides:
-        return []
-
-    included: list[Ride] = []
-
-    if check_interval_minutes == 0:
-        # Special case: check only when close to the deadline.
-        cycle_duration_s = _get_cycle_duration_seconds(cycle_duration_ms, last_interval_sent)
-        threshold = timedelta(seconds=cycle_duration_s * SAFETY_MULTIPLIER)
-
-        for ride in pending_rides:
-            assert ride.verification_deadline is not None  # guaranteed by WHERE clause above
-            time_until_deadline = ride.verification_deadline - now
-            if time_until_deadline <= threshold:
-                included.append(ride)
-    else:
-        interval_seconds = check_interval_minutes * 60
-
-        for ride in pending_rides:
-            if (
-                ride.last_verification_requested_at is None
-                or (now - ride.last_verification_requested_at).total_seconds() >= interval_seconds
-            ):
-                included.append(ride)
+    included = result.scalars().all()
 
     if not included:
         return []
