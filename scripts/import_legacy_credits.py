@@ -9,7 +9,7 @@ Usage:
 
 Requires: pymysql (install with: uv add --dev pymysql)
 
-Environment variables (or .env):
+Environment variables (only DATABASE_URL is also read from .env):
     DATABASE_URL          — new Skeddy PostgreSQL (already in .env)
     LEGACY_MYSQL_HOST     — local end of an SSH tunnel to the old MySQL server
                             (default: 127.0.0.1; other hosts are refused)

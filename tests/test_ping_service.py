@@ -1303,6 +1303,7 @@ async def test_process_ride_statuses_present_true(db_session):
     updated = await process_ride_status_reports(db_session, user.id, reports)
 
     assert updated == 1
+    await db_session.refresh(ride)
     assert ride.last_reported_present is True
     assert ride.disappeared_at is None
 
@@ -1322,6 +1323,7 @@ async def test_process_ride_statuses_present_false_sets_disappeared_at(db_sessio
         updated = await process_ride_status_reports(db_session, user.id, reports)
 
     assert updated == 1
+    await db_session.refresh(ride)
     assert ride.last_reported_present is False
     assert ride.disappeared_at == fixed_now
 
@@ -1346,6 +1348,7 @@ async def test_process_ride_statuses_disappeared_at_not_overwritten(db_session):
         updated = await process_ride_status_reports(db_session, user.id, reports)
 
     assert updated == 1
+    await db_session.refresh(ride)
     assert ride.last_reported_present is False
     assert ride.disappeared_at == original_disappeared  # NOT overwritten
 
@@ -1384,6 +1387,8 @@ async def test_process_ride_statuses_bulk_update(db_session):
         updated = await process_ride_status_reports(db_session, user.id, reports)
 
     assert updated == 3
+    for ride in (ride1, ride2, ride3):
+        await db_session.refresh(ride)
     assert ride1.last_reported_present is True
     assert ride1.disappeared_at is None
     assert ride2.last_reported_present is False

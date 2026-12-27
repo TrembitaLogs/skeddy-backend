@@ -1,4 +1,5 @@
 import asyncio
+import json
 import types
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
@@ -20,6 +21,7 @@ from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.user import User
 from app.redis import get_redis
+from app.services.auth_service import _IF_SAME_CODE_LUA
 
 
 @pytest.fixture(autouse=True)
@@ -158,7 +160,23 @@ async def fake_redis():
         # TTL is ignored in the fake store, but key must exist
         return 1 if key in store else 0
 
+    async def mock_eval(script, numkeys, *args):
+        # Mirrors _IF_SAME_CODE_LUA; the script itself runs in the real_redis tests.
+        assert script == _IF_SAME_CODE_LUA
+        keys, (record, action) = args[:numkeys], args[numkeys:]
+        if keys[0] not in store:
+            return 0
+        current, expected = json.loads(store[keys[0]]), json.loads(record)
+        if any(current.get(f) != expected.get(f) for f in ("code_hash", "issued_us")):
+            return 0
+        if action == "delete":
+            await mock_delete(*keys)
+        else:
+            store[keys[0]] = record
+        return 1
+
     redis = AsyncMock()
+    redis.eval = AsyncMock(side_effect=mock_eval)
     redis.get = AsyncMock(side_effect=mock_get)
     redis.setex = AsyncMock(side_effect=mock_setex)
     redis.set = AsyncMock(side_effect=mock_set)
