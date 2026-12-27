@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pymysql
-from sqlalchemy import create_engine, text
+from sqlalchemy import Connection, create_engine, text
 
 from app.config import settings
 
@@ -54,8 +54,19 @@ MYSQL_QUERY = """
 # ---------------------------------------------------------------------------
 # PostgreSQL upsert
 # ---------------------------------------------------------------------------
-# An old user whose phone or license changed since the last import must not get a
-# second row: drop the unclaimed one, and skip users who already claimed.
+# Two imports at once could each insert a row for the same old user. The same lock
+# is in import_legacy_credits_prod.sh.
+PG_LOCK = text("SELECT pg_advisory_xact_lock(hashtext('legacy_credits_import'))")
+
+# One row per old user. Earlier imports could leave an unclaimed row next to a
+# claimed one: drop it, or the credits could be claimed twice.
+PG_DELETE_CLAIMED = text("""
+    DELETE FROM legacy_credits lc USING legacy_credits claimed
+    WHERE claimed.old_user_id = lc.old_user_id
+      AND claimed.claimed_at IS NOT NULL AND lc.claimed_at IS NULL
+""")
+
+# The phone or license changed since the last import: drop the unclaimed old row.
 PG_DELETE_MOVED = text("""
     DELETE FROM legacy_credits
     WHERE old_user_id = :old_user_id AND claimed_at IS NULL
@@ -74,6 +85,7 @@ PG_UPSERT = text("""
     )
     ON CONFLICT (phone_number, license_number)
     DO UPDATE SET
+        old_user_id = EXCLUDED.old_user_id,
         balance = EXCLUDED.balance,
         name    = EXCLUDED.name,
         email   = EXCLUDED.email
@@ -109,6 +121,22 @@ def sync_pg_url() -> str:
     """Convert async DATABASE_URL to synchronous for this one-off script."""
     url = settings.DATABASE_URL
     return url.replace("postgresql+asyncpg://", "postgresql+psycopg2://", 1)
+
+
+def write_rows(conn: Connection, prepared: list[dict]) -> None:
+    """Replace the unclaimed rows of the given old users, in the caller's transaction."""
+    batches = [prepared[i : i + BATCH_SIZE] for i in range(0, len(prepared), BATCH_SIZE)]
+    conn.execute(PG_LOCK)
+    conn.execute(PG_DELETE_CLAIMED)
+    # Every delete before the first insert: a later batch must not delete a row
+    # whose phone and license an earlier batch gave to another user.
+    for batch in batches:
+        conn.execute(PG_DELETE_MOVED, batch)
+    inserted = 0
+    for batch in batches:
+        conn.execute(PG_UPSERT, batch)
+        inserted += len(batch)
+        print(f"  upserted {inserted}/{len(prepared)}...")
 
 
 def import_to_postgres(rows: list[dict], *, dry_run: bool = False) -> None:
@@ -148,16 +176,10 @@ def import_to_postgres(rows: list[dict], *, dry_run: bool = False) -> None:
             )
         return
 
-    inserted = 0
     with engine.begin() as conn:
-        for i in range(0, len(prepared), BATCH_SIZE):
-            batch = prepared[i : i + BATCH_SIZE]
-            conn.execute(PG_DELETE_MOVED, batch)
-            conn.execute(PG_UPSERT, batch)
-            inserted += len(batch)
-            print(f"  upserted {inserted}/{len(prepared)}...")
+        write_rows(conn, prepared)
 
-    print(f"Done. {inserted} rows upserted into legacy_credits")
+    print(f"Done. {len(prepared)} rows upserted into legacy_credits")
 
 
 def main() -> None:
