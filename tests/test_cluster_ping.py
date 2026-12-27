@@ -428,6 +428,7 @@ async def test_real_cluster_gate_uses_hardware_device_id(app_client, db_session,
     fake_redis._store[DEVICE_CLUSTER_KEY.format(device_id="hw-gate-dev")] = (
         '{"cluster_id": "c1", "status": "penalized"}'
     )
+    fake_redis._store["cluster:c1"] = '{"active_members": 1, "search_interval": 15}'
 
     now = datetime(2024, 3, 13, 14, 0, tzinfo=ZoneInfo("UTC"))
     with _patch_now(now):
