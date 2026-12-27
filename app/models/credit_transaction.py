@@ -21,6 +21,7 @@ class TransactionType(StrEnum):
     RIDE_REFUND = "RIDE_REFUND"
     ADMIN_ADJUSTMENT = "ADMIN_ADJUSTMENT"
     LEGACY_IMPORT = "LEGACY_IMPORT"
+    PURCHASE_REFUND = "PURCHASE_REFUND"
 
 
 class CreditTransaction(Base):

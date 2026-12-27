@@ -232,10 +232,8 @@ class TestAdjustBalanceValidation:
 
 @pytest.mark.asyncio
 async def test_adjust_balance_negative_insufficient(db_session, fake_redis):
-    """Adjust Balance with negative amount exceeding balance raises DB error."""
-    from sqlalchemy.exc import IntegrityError
-
-    from app.services.credit_service import add_credits
+    """Adjust Balance with negative amount exceeding balance is refused."""
+    from app.services.credit_service import InsufficientCreditsError, add_credits
 
     user = _make_user("insufficient@example.com")
     db_session.add(user)
@@ -245,9 +243,7 @@ async def test_adjust_balance_negative_insufficient(db_session, fake_redis):
     db_session.add(cb)
     await db_session.commit()
 
-    # Attempting to deduct more than available should raise IntegrityError
-    # from the CHECK constraint (balance >= 0)
-    with pytest.raises(IntegrityError):
+    with pytest.raises(InsufficientCreditsError):
         await add_credits(
             user_id=user.id,
             amount=-20,

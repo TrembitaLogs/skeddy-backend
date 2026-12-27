@@ -89,7 +89,7 @@ class CreditEventResponse(BaseModel):
     """Credit event card in the unified event feed.
 
     Represents non-ride credit events: REGISTRATION_BONUS, PURCHASE,
-    ADMIN_ADJUSTMENT.  RIDE_CHARGE and RIDE_REFUND are embedded in
+    PURCHASE_REFUND, ADMIN_ADJUSTMENT.  RIDE_CHARGE and RIDE_REFUND are embedded in
     ride cards instead.
     """
 

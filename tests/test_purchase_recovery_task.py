@@ -25,6 +25,7 @@ from app.models.credit_balance import CreditBalance
 from app.models.credit_transaction import CreditTransaction, TransactionType
 from app.models.purchase_order import PurchaseOrder, PurchaseStatus
 from app.models.user import User
+from app.services.credit_service import get_balance
 from app.tasks.purchase_recovery import (
     get_recoverable_order_ids,
     get_stuck_order_ids,
@@ -286,8 +287,7 @@ class TestRecoverOrder:
 
         await recover_order(order.id, db_session, fake_redis)
 
-        cached = fake_redis._store.get(f"user_balance:{user.id}")
-        assert cached == "35"
+        assert await get_balance(user.id, db_session, fake_redis) == 35
 
     @pytest.mark.asyncio
     async def test_already_verified_order_skipped(self, db_session, fake_redis):

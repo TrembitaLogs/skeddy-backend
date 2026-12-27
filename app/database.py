@@ -12,6 +12,8 @@ engine = create_async_engine(
     pool_size=settings.DB_POOL_SIZE,
     max_overflow=settings.DB_MAX_OVERFLOW,
     pool_pre_ping=True,
+    # Query values (emails, tokens) must not reach logs and Sentry with an error.
+    hide_parameters=True,
 )
 
 # expire_on_commit=False: ORM attributes remain accessible after commit

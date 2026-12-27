@@ -71,9 +71,16 @@ async def update_user_fcm_token(db: AsyncSession, user_id: UUID, fcm_token: str)
     logger.info("Updated FCM token for user %s", user_id)
 
 
-async def clear_fcm_token(db: AsyncSession, user_id: UUID) -> None:
-    """Clear the FCM token for a user when the token is no longer valid."""
-    await db.execute(update(User).where(User.id == user_id).values(fcm_token=None))
+async def clear_fcm_token(db: AsyncSession, user_id: UUID, rejected: str | None = None) -> None:
+    """Clear the FCM token of a user.
+
+    With ``rejected``, only if it is still that token: the device may have
+    registered a new one while the push was being sent.
+    """
+    stmt = update(User).where(User.id == user_id)
+    if rejected is not None:
+        stmt = stmt.where(User.fcm_token == rejected)
+    await db.execute(stmt.values(fcm_token=None))
     await db.commit()
     logger.info("Cleared FCM token for user %s", user_id)
 
@@ -92,7 +99,8 @@ async def send_push(
     substitutes placeholders with values from the data payload.
 
     Handles specific FCM errors:
-    - UnregisteredError: Token expired/invalid, clears from DB, no retry.
+    - UnregisteredError, SenderIdMismatchError: Token expired, invalid or of
+      another project, clears from DB, no retry.
     - InvalidArgumentError: Bad token format, clears from DB, no retry.
     - Other errors: Retries up to 3 times with exponential backoff (1s, 3s, 9s).
 
@@ -131,6 +139,10 @@ async def send_push(
 
     message = messaging.Message(data=string_data, token=fcm_token)
 
+    # Every caller sends after its own commit. End the read transaction, so that
+    # slow sends and retry pauses do not hold a pooled connection.
+    await db.commit()
+
     loop = asyncio.get_running_loop()
 
     for attempt in range(3):
@@ -143,19 +155,20 @@ async def send_push(
                 notification_type,
             )
             return True
-        except messaging.UnregisteredError:
+        # SenderIdMismatchError: a token of another Firebase project never works here.
+        except (messaging.UnregisteredError, messaging.SenderIdMismatchError):
             logger.warning(
-                "FCM token unregistered for user %s, clearing token",
+                "FCM token unregistered or foreign for user %s, clearing token",
                 user_id,
             )
-            await clear_fcm_token(db, user_id)
+            await clear_fcm_token(db, user_id, fcm_token)
             return False
         except exceptions.InvalidArgumentError:
             logger.warning(
                 "FCM invalid argument for user %s, clearing token",
                 user_id,
             )
-            await clear_fcm_token(db, user_id)
+            await clear_fcm_token(db, user_id, fcm_token)
             return False
         except (exceptions.FirebaseError, OSError) as e:
             if attempt < 2:
