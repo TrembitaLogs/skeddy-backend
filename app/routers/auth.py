@@ -679,8 +679,9 @@ async def reset_password(
         redis, body.email, body.code, ip=_client_ip(request), reset_id=body.reset_id
     )
 
-    # Find user by email
-    result = await db.execute(select(User).where(User.email == body.email))
+    # Locked before the check below and until commit: of two resets with different
+    # live codes, the second must see the password change of the first.
+    result = await db.execute(select(User).where(User.email == body.email).with_for_update())
     user = result.scalar_one_or_none()
     # Several codes can be live at once: a password change ends the older ones.
     stale = (
@@ -690,7 +691,7 @@ async def reset_password(
     )
     if user is None or stale:
         # Code was valid but user doesn't exist (edge case: deleted between request-reset and reset)
-        await delete_reset_code(redis, body.email, body.reset_id)
+        await delete_reset_code(redis, body.email, record, body.reset_id)
         raise HTTPException(status_code=401, detail="INVALID_RESET_CODE")
 
     # Ends refresh tokens and the Search device token: re-login everywhere.
@@ -698,7 +699,7 @@ async def reset_password(
     await db.commit()
 
     # Delete used reset code from Redis
-    await delete_reset_code(redis, body.email, body.reset_id)
+    await delete_reset_code(redis, body.email, record, body.reset_id)
 
     # The user proved ownership of the email: lift any failed-login lockout.
     await clear_login_attempts(redis, body.email, _client_ip(request))
