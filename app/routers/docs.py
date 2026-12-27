@@ -4,6 +4,7 @@ Has its own login, separate from the admin panel. The HTML pages are private fil
 on the server (DOCS_DIR), not part of this repository.
 """
 
+import asyncio
 import secrets
 from pathlib import Path
 from typing import Annotated
@@ -55,6 +56,10 @@ SWAGGER_HTML = f"""<!DOCTYPE html>
 
 _basic = HTTPBasic(auto_error=False)
 
+# One password check at a time in a process. Every request carries the password, and an
+# attempt counts until its check ends: pages opened together would lock a correct login.
+_login_check = asyncio.Lock()
+
 
 def docs_enabled() -> None:
     if not settings.DOCS_PASSWORD:
@@ -76,19 +81,20 @@ async def require_docs_login(
 
     # Per client IP, as in the admin login: one shared account must not be lockable by name.
     attempt_key = f"docs:{request.client.host if request.client else 'unknown'}"
-    attempts = await reserve_login_attempt(redis, attempt_key)
-    if attempts is None:  # no Redis, no limit on guesses
-        raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
-    name_ok = secrets.compare_digest(
-        credentials.username.encode(), settings.DOCS_USERNAME.encode()
-    )
-    password_ok = await run_in_threadpool(
-        verify_password, credentials.password, settings.DOCS_PASSWORD
-    )
-    if not (name_ok and password_ok):
-        await record_failed_login(redis, attempt_key, attempts)
-        raise denied
-    await clear_login_attempts(redis, attempt_key)
+    async with _login_check:
+        attempts = await reserve_login_attempt(redis, attempt_key)
+        if attempts is None:  # no Redis, no limit on guesses
+            raise HTTPException(status_code=503, detail="SERVICE_UNAVAILABLE")
+        name_ok = secrets.compare_digest(
+            credentials.username.encode(), settings.DOCS_USERNAME.encode()
+        )
+        password_ok = await run_in_threadpool(
+            verify_password, credentials.password, settings.DOCS_PASSWORD
+        )
+        if not (name_ok and password_ok):
+            await record_failed_login(redis, attempt_key, attempts)
+            raise denied
+        await clear_login_attempts(redis, attempt_key)
 
 
 router = APIRouter(

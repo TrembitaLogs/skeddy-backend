@@ -1,5 +1,6 @@
 """Client documentation on /docs: own login, closed by default."""
 
+import asyncio
 import re
 
 import bcrypt
@@ -7,6 +8,7 @@ import pytest
 from redis.exceptions import RedisError
 
 from app.config import settings
+from app.routers import docs
 
 PASSWORD = "docs-test-password"
 AUTH = ("docs", PASSWORD)
@@ -18,6 +20,7 @@ def docs_on(monkeypatch, tmp_path):
     hashed = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(4)).decode()
     monkeypatch.setattr(settings, "DOCS_PASSWORD", hashed)
     monkeypatch.setattr(settings, "DOCS_DIR", str(tmp_path))
+    monkeypatch.setattr(docs, "_login_check", asyncio.Lock())  # each test has its own loop
     (tmp_path / "index.html").write_text("<h1>Contract</h1>")
     (tmp_path / "client-changes.html").write_text("<h1>Changes</h1>")
     return tmp_path
@@ -59,6 +62,17 @@ async def test_guessing_is_locked_and_success_clears_the_counter(app_client, doc
     for _ in range(5):
         assert (await app_client.get("/docs", auth=("docs", "wrong"))).status_code == 401
     assert (await app_client.get("/docs", auth=AUTH)).status_code == 429
+
+
+async def test_pages_opened_together_do_not_lock_a_correct_login(app_client, docs_on):
+    pages = await asyncio.gather(*(app_client.get("/docs", auth=AUTH) for _ in range(12)))
+    assert [p.status_code for p in pages] == [200] * 12
+
+
+async def test_guesses_sent_together_are_still_limited(app_client, docs_on):
+    wrong = ("docs", "wrong")
+    pages = await asyncio.gather(*(app_client.get("/docs", auth=wrong) for _ in range(12)))
+    assert sorted(p.status_code for p in pages) == [401] * 5 + [429] * 7
 
 
 async def test_closed_without_redis(app_client, docs_on, fake_redis, monkeypatch):

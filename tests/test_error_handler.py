@@ -159,6 +159,19 @@ async def test_http_exception_string_detail_returns_unified_json(client):
     assert body["error"]["message"] == "Invalid email or password"
 
 
+@pytest.mark.parametrize("detail", ["ACCOUNT_LOCKED", "Not in ERROR_MESSAGES"])
+async def test_http_exception_headers_reach_the_client(test_app, client, detail):
+    @test_app.get("/raise-with-headers")
+    async def raise_with_headers():
+        raise HTTPException(status_code=429, detail=detail, headers={"Retry-After": "900"})
+
+    response = await client.get("/raise-with-headers")
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "900"
+    assert response.json()["error"]["code"] == detail
+
+
 # --- Test Strategy 2: HTTPException dict detail → correct code extraction ---
 
 
