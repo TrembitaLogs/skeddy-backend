@@ -704,17 +704,11 @@ async def test_loop_continues_after_locked_row(locked_model, fake_redis, caplog)
     row makes the claim raise a plain DBAPIError. That order stays CONSUMED for the
     next cycle; the next order and the stuck-order check still run."""
     from sqlalchemy import delete
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from sqlalchemy.pool import NullPool
+    from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    from tests.conftest import TEST_DATABASE_URL
+    from tests.conftest import _test_engine
 
-    engine = create_async_engine(
-        TEST_DATABASE_URL,
-        poolclass=NullPool,
-        connect_args={"server_settings": {"lock_timeout": "400ms"}},
-    )
-    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
     async with maker() as s:
         users = [await _create_user(s) for _ in range(2)]
         for user in users:
@@ -730,6 +724,7 @@ async def test_loop_continues_after_locked_row(locked_model, fake_redis, caplog)
             with (
                 patch("app.tasks.purchase_recovery.AsyncSessionLocal", maker),
                 patch("app.services.credit_service.ADD_CREDITS_STATEMENT_TIMEOUT", "200ms"),
+                patch("app.tasks.purchase_recovery.ORDER_LOCK_TIMEOUT", "400ms"),
                 patch(
                     "app.tasks.purchase_recovery.get_recoverable_order_ids",
                     AsyncMock(return_value=[locked.id, free.id]),
@@ -745,7 +740,7 @@ async def test_loop_continues_after_locked_row(locked_model, fake_redis, caplog)
                 patch("app.tasks.purchase_recovery.redis_mod.redis_client", new=fake_redis),
                 pytest.raises(asyncio.CancelledError),
             ):
-                await run_purchase_recovery()
+                await asyncio.wait_for(run_purchase_recovery(), 10)
 
         async with maker() as s:
             assert (await _reload_order(s, locked.id)).status == PurchaseStatus.CONSUMED.value
@@ -760,4 +755,58 @@ async def test_loop_continues_after_locked_row(locked_model, fake_redis, caplog)
             for model in (CreditTransaction, PurchaseOrder, CreditBalance):
                 await s.execute(delete(model).where(model.user_id.in_(user_ids)))
             await s.execute(delete(User).where(User.id.in_(user_ids)))
+            await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_already_credited_update_does_not_wait_for_locked_order(fake_redis):
+    """The rollback before the second update drops the first SET LOCAL. If another
+    transaction takes the order row at that moment, recover_order still gives up."""
+    from sqlalchemy import delete
+    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from tests.conftest import _test_engine
+
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as s:
+        user = await _create_user(s)
+        await _create_balance(s, user.id, balance=35)
+        order = await _create_order(s, user.id)
+        s.add(
+            CreditTransaction(
+                user_id=user.id,
+                type=TransactionType.PURCHASE,
+                amount=order.credits_amount,
+                balance_after=35,
+                reference_id=order.id,
+            )
+        )
+        await s.commit()
+
+    try:
+        async with maker() as holder, maker() as db:
+            rollback = db.rollback
+
+            async def rollback_then_lock_order():
+                await rollback()
+                await holder.execute(
+                    select(PurchaseOrder).where(PurchaseOrder.id == order.id).with_for_update()
+                )
+
+            with (
+                patch("app.tasks.purchase_recovery.ORDER_LOCK_TIMEOUT", "400ms"),
+                patch.object(db, "rollback", rollback_then_lock_order),
+                pytest.raises(DBAPIError, match="lock timeout"),
+            ):
+                await asyncio.wait_for(recover_order(order.id, db, fake_redis), 10)
+
+        async with maker() as s:
+            assert (await _reload_order(s, order.id)).status == PurchaseStatus.CONSUMED.value
+            assert await _reload_balance(s, user.id) == 35
+    finally:
+        async with maker() as s:
+            for model in (CreditTransaction, PurchaseOrder, CreditBalance):
+                await s.execute(delete(model).where(model.user_id == user.id))
+            await s.execute(delete(User).where(User.id == user.id))
             await s.commit()
