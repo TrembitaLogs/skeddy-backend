@@ -16,7 +16,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from redis.asyncio import Redis
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +33,7 @@ RECOVERY_INTERVAL_SECONDS = 5 * 60  # 5 minutes
 INITIAL_DELAY_SECONDS = 40  # Stagger startup relative to other tasks
 MIN_AGE_MINUTES = 2  # Skip orders younger than 2 min (still in active request)
 MAX_AGE_HOURS = 24  # Orders older than 24h are anomalous
+ORDER_LOCK_TIMEOUT = "5s"  # A locked order waits for the next cycle
 
 
 async def get_recoverable_order_ids(db: AsyncSession) -> list[UUID]:
@@ -93,6 +94,8 @@ async def recover_order(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
         )
         return False
 
+    await db.execute(text(f"SET LOCAL lock_timeout = '{ORDER_LOCK_TIMEOUT}'"))
+
     # Atomic claim: CONSUMED -> VERIFIED (prevents double crediting)
     claim = cast(
         CursorResult[tuple[()]],
@@ -136,6 +139,8 @@ async def recover_order(order_id: UUID, db: AsyncSession, redis: Redis) -> bool:
             raise
         # Already credited: only close the order
         await db.rollback()
+        # The rollback dropped the first SET LOCAL.
+        await db.execute(text(f"SET LOCAL lock_timeout = '{ORDER_LOCK_TIMEOUT}'"))
         await db.execute(
             update(PurchaseOrder)
             .where(
