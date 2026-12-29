@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.redis as redis_mod
@@ -196,13 +196,9 @@ async def run_purchase_recovery() -> None:
                         try:
                             async with AsyncSessionLocal() as db:
                                 await recover_order(order_id, db, redis_mod.redis_client)
-                        except (
-                            HTTPException,
-                            InterfaceError,
-                            OperationalError,
-                            OSError,
-                            ValueError,
-                        ):
+                        # DBAPIError: asyncpg reports a deadlock or a lock timeout as the
+                        # generic error.
+                        except (DBAPIError, HTTPException, OSError, ValueError):
                             logger.exception("Purchase recovery error for order %s", order_id)
 
             # Phase 2: Log stuck orders (> 24 hours old)
@@ -218,7 +214,7 @@ async def run_purchase_recovery() -> None:
                     [str(sid) for sid in stuck_ids],
                 )
 
-        except (InterfaceError, OperationalError, OSError):
+        except (DBAPIError, OSError):
             logger.exception("Purchase recovery task error")
 
         await asyncio.sleep(RECOVERY_INTERVAL_SECONDS)

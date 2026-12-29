@@ -698,16 +698,23 @@ async def test_recover_order_other_integrity_error_is_raised(db_session, fake_re
 
 
 @pytest.mark.asyncio
-async def test_loop_continues_after_locked_balance(fake_redis, caplog):
-    """A balance row locked past the statement timeout makes add_credits raise
-    HTTPException(503). That order stays CONSUMED for the next cycle; the next order
-    and the stuck-order check still run."""
+@pytest.mark.parametrize("locked_model", [CreditBalance, PurchaseOrder])
+async def test_loop_continues_after_locked_row(locked_model, fake_redis, caplog):
+    """A locked balance row makes add_credits raise HTTPException(503); a locked order
+    row makes the claim raise a plain DBAPIError. That order stays CONSUMED for the
+    next cycle; the next order and the stuck-order check still run."""
     from sqlalchemy import delete
-    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
 
-    from tests.conftest import _test_engine
+    from tests.conftest import TEST_DATABASE_URL
 
-    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+    engine = create_async_engine(
+        TEST_DATABASE_URL,
+        poolclass=NullPool,
+        connect_args={"server_settings": {"lock_timeout": "400ms"}},
+    )
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with maker() as s:
         users = [await _create_user(s) for _ in range(2)]
         for user in users:
@@ -718,7 +725,7 @@ async def test_loop_continues_after_locked_balance(fake_redis, caplog):
     try:
         async with maker() as holder:
             await holder.execute(
-                select(CreditBalance).where(CreditBalance.user_id == users[0].id).with_for_update()
+                select(locked_model).where(locked_model.user_id == users[0].id).with_for_update()
             )
             with (
                 patch("app.tasks.purchase_recovery.AsyncSessionLocal", maker),
