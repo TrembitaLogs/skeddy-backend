@@ -695,3 +695,62 @@ async def test_recover_order_other_integrity_error_is_raised(db_session, fake_re
         select(PurchaseOrder.status).where(PurchaseOrder.id == order_id)
     )
     assert status.scalar_one() == PurchaseStatus.CONSUMED.value
+
+
+@pytest.mark.asyncio
+async def test_loop_continues_after_locked_balance(fake_redis, caplog):
+    """A balance row locked past the statement timeout makes add_credits raise
+    HTTPException(503). That order stays CONSUMED for the next cycle; the next order
+    and the stuck-order check still run."""
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from tests.conftest import _test_engine
+
+    maker = async_sessionmaker(_test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as s:
+        users = [await _create_user(s) for _ in range(2)]
+        for user in users:
+            await _create_balance(s, user.id, balance=10)
+        locked, free = [await _create_order(s, user.id) for user in users]
+        await s.commit()
+
+    try:
+        async with maker() as holder:
+            await holder.execute(
+                select(CreditBalance).where(CreditBalance.user_id == users[0].id).with_for_update()
+            )
+            with (
+                patch("app.tasks.purchase_recovery.AsyncSessionLocal", maker),
+                patch("app.services.credit_service.ADD_CREDITS_STATEMENT_TIMEOUT", "200ms"),
+                patch(
+                    "app.tasks.purchase_recovery.get_recoverable_order_ids",
+                    AsyncMock(return_value=[locked.id, free.id]),
+                ),
+                patch(
+                    "app.tasks.purchase_recovery.get_stuck_order_ids",
+                    AsyncMock(return_value=[]),
+                ) as mock_stuck,
+                patch(
+                    "app.tasks.purchase_recovery.asyncio.sleep",
+                    AsyncMock(side_effect=[None, asyncio.CancelledError()]),
+                ),
+                patch("app.tasks.purchase_recovery.redis_mod.redis_client", new=fake_redis),
+                pytest.raises(asyncio.CancelledError),
+            ):
+                await run_purchase_recovery()
+
+        async with maker() as s:
+            assert (await _reload_order(s, locked.id)).status == PurchaseStatus.CONSUMED.value
+            assert await _reload_balance(s, users[0].id) == 10
+            assert (await _reload_order(s, free.id)).status == PurchaseStatus.VERIFIED.value
+            assert await _reload_balance(s, users[1].id) == 35
+        mock_stuck.assert_awaited_once()
+        assert f"Purchase recovery error for order {locked.id}" in caplog.text
+    finally:
+        user_ids = [user.id for user in users]
+        async with maker() as s:
+            for model in (CreditTransaction, PurchaseOrder, CreditBalance):
+                await s.execute(delete(model).where(model.user_id.in_(user_ids)))
+            await s.execute(delete(User).where(User.id.in_(user_ids)))
+            await s.commit()

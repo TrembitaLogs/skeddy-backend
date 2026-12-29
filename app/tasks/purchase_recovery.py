@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID
 
+from fastapi import HTTPException
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
@@ -195,7 +196,13 @@ async def run_purchase_recovery() -> None:
                         try:
                             async with AsyncSessionLocal() as db:
                                 await recover_order(order_id, db, redis_mod.redis_client)
-                        except (InterfaceError, OperationalError, OSError, ValueError):
+                        except (
+                            HTTPException,
+                            InterfaceError,
+                            OperationalError,
+                            OSError,
+                            ValueError,
+                        ):
                             logger.exception("Purchase recovery error for order %s", order_id)
 
             # Phase 2: Log stuck orders (> 24 hours old)
